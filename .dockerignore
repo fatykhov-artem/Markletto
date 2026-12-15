@@ -1,0 +1,21 @@
+# Keep the build context limited to files needed to run Markletto.
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!LICENSE
+!app/
+!app/**
+!migrations/
+!migrations/**
+
+**/__pycache__/
+**/*.py[cod]
+**/.env*
+**/.git
+**/.npmrc
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx

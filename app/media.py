@@ -1,9 +1,10 @@
 import asyncio
 import warnings
+from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -140,6 +141,15 @@ def stored_path(root: Path, image_id: UUID) -> Path:
     return root / f"{image_id}.png"
 
 
+def public_image_ids():
+    return (
+        select(MediaImage.id)
+        .join(article_images, article_images.c.image_id == MediaImage.id)
+        .join(Article, Article.id == article_images.c.article_id)
+        .where(Article.status == "published", Article.author_id == MediaImage.author_id)
+    )
+
+
 @router.head("/media/images/{image_id}", include_in_schema=False, name="head_image")
 @router.get("/media/images/{image_id}", name="get_image")
 def get_image(request: Request, image_id: UUID):
@@ -147,15 +157,7 @@ def get_image(request: Request, image_id: UUID):
         image = session.get(MediaImage, image_id)
         if image is None:
             raise media_error(404, "Image not found")
-        published = session.scalar(select(
-            select(article_images.c.image_id)
-            .join(Article, Article.id == article_images.c.article_id)
-            .where(
-                article_images.c.image_id == image_id,
-                Article.status == "published",
-                Article.author_id == image.author_id,
-            ).exists()
-        ))
+        published = session.scalar(select(public_image_ids().where(MediaImage.id == image_id).exists()))
         if not published:
             token = author_token(request)
             if token is None or lookup_author(session, token) != image.author_id:
@@ -163,20 +165,27 @@ def get_image(request: Request, image_id: UUID):
     path = stored_path(request.app.state.media_dir, image_id)
     if not path.is_file():
         raise media_error(404, "Image not found")
-    return FileResponse(path, media_type="image/png", headers=IMAGE_HEADERS)
+    headers = {**IMAGE_HEADERS, "Cross-Origin-Resource-Policy": "cross-origin"} if published else IMAGE_HEADERS
+    return FileResponse(path, media_type="image/png", headers=headers)
 
 
-def update_article_images(request: Request, session: Session, article: Article) -> None:
-    """Replace references in the same transaction as the published Markdown."""
+def origin_key(url: SplitResult) -> tuple[str, str | None, int]:
+    port = url.port
+    return url.scheme, url.hostname, 443 if port is None else port
+
+
+def local_image_references(request: Request, markdown: str) -> Iterator[UUID]:
+    """Resolve local image URLs in Markdown order using the configured origin."""
     prefix = request.url_for("get_image", image_id=UUID(int=0)).path.rsplit("/", 1)[0] + "/"
-    origin = urlsplit(request.app.state.public_origin)
-    ids = set()
-    for url in image_urls(article.markdown):
+    origin = origin_key(urlsplit(request.app.state.public_origin))
+    for url in image_urls(markdown):
         parsed = urlsplit(url)
-        if parsed.scheme and (
-            parsed.scheme != origin.scheme or parsed.netloc != origin.netloc
-        ):
-            continue
+        if parsed.scheme:
+            try:
+                if origin_key(parsed) != origin:
+                    continue
+            except ValueError:
+                continue  # Invalid explicit port.
         if parsed.path.startswith(prefix):
             suffix = parsed.path.removeprefix(prefix)
             try:
@@ -184,7 +193,23 @@ def update_article_images(request: Request, session: Session, article: Article) 
             except ValueError:
                 continue
             if suffix == str(image_id):
-                ids.add(image_id)
+                yield image_id
+
+
+def first_public_image_url(request: Request, session: Session, markdown: str) -> str | None:
+    candidates = list(dict.fromkeys(local_image_references(request, markdown)))
+    if not candidates:
+        return None
+    available = set(session.scalars(public_image_ids().where(MediaImage.id.in_(candidates))))
+    for image_id in candidates:
+        if image_id in available and stored_path(request.app.state.media_dir, image_id).is_file():
+            return request.app.state.public_origin + request.url_for("get_image", image_id=image_id).path
+    return None
+
+
+def update_article_images(request: Request, session: Session, article: Article) -> None:
+    """Replace references in the same transaction as the published Markdown."""
+    ids = set(local_image_references(request, article.markdown))
     session.execute(delete(article_images).where(article_images.c.article_id == article.id))
     if ids:
         owned = session.scalars(

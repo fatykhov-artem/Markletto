@@ -14,8 +14,8 @@ from app.authors import (
     WriteAuthor, WriteSession, author_token, create_author, lookup_author,
     require_owner, set_author_cookie,
 )
-from app.markdown import render_markdown
-from app.media import update_article_images
+from app.markdown import markdown_description, render_markdown
+from app.media import first_public_image_url, update_article_images
 from app.models import Article
 
 PRIVATE = {"Cache-Control": "no-store"}
@@ -211,16 +211,24 @@ def public_article(request: Request, public_id: UUID):
         path = public_path(request, public_id)
         public_url = request.app.state.public_origin + path
         headers = {**PAGE_HEADERS, "Referrer-Policy": "no-referrer"}
+        context = {
+            "public_url": public_url,
+            "article_meta": {
+                "title": article.title.strip() or "Untitled article",
+                "description": markdown_description(article.markdown),
+                "image": first_public_image_url(request, session, article.markdown),
+            },
+        }
         if is_owner:
             return request.app.state.templates.TemplateResponse(
                 request, "index.html",
-                {"draft": article, "article_path": path, "public_url": public_url},
+                {**context, "draft": article, "article_path": path},
                 headers=headers,
             )
         return request.app.state.templates.TemplateResponse(
             request, "article.html",
             {
-                "article": article, "public_url": public_url,
+                **context, "article": article,
                 "article_html": render_markdown(article.markdown, highlight_code=True),
             },
             headers=headers,

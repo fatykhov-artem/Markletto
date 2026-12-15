@@ -27,6 +27,7 @@ def highlight_fence(code: str, language: str, _attrs: str) -> str:
 
 
 _parser = MarkdownIt("commonmark", {"html": False}).enable("table")
+_description_parser = MarkdownIt("commonmark", {"html": True}).enable("table")
 _highlighted_parser = (
     MarkdownIt("commonmark", {"html": False, "highlight": highlight_fence})
     .enable("table")
@@ -58,6 +59,24 @@ def image_urls(source: str) -> Iterator[str]:
                 src = image_src(child.attrGet("src") or "")
                 if src is not None:
                     yield src
+
+
+def markdown_description(source: str) -> str:
+    """Extract plain text from tokens without rendering user HTML."""
+    blocks = []
+    for token in _description_parser.parse(source):
+        if token.type == "inline":
+            parts = []
+            for child in token.children or ():
+                if child.type in {"text", "code_inline"}:
+                    parts.append(child.content)
+                elif child.type in {"softbreak", "hardbreak", "image"}:
+                    parts.append(" ")
+            blocks.append("".join(parts))
+        elif token.type in {"fence", "code_block"}:
+            blocks.append(token.content)
+    text = " ".join(" ".join(blocks).split())
+    return text if len(text) <= 160 else text[:159].rstrip() + "…"
 
 
 _cleaner = Cleaner(

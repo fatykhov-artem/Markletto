@@ -9,6 +9,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import __version__
 from app.authors import router as author_router
 from app.config import Settings
 from app.db import build_engine
@@ -30,7 +31,7 @@ def create_app() -> FastAPI:
         finally:
             app.state.engine.dispose()
 
-    app = FastAPI(title="Markletto", lifespan=lifespan)
+    app = FastAPI(title="Markletto", version=__version__, lifespan=lifespan)
     app.state.public_origin = str(settings.public_origin).rstrip("/")
     app.state.media_dir = settings.media_dir.resolve()
     if app.state.media_dir.is_relative_to((APP_DIR / "static").resolve()):

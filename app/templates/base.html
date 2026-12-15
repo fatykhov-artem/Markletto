@@ -4,7 +4,19 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% if article_meta %}
+    <title>{{ article_meta.title }} | Markletto</title>
+    <meta name="description" content="{{ article_meta.description }}">
+    <link rel="canonical" href="{{ public_url }}">
+    <meta property="og:title" content="{{ article_meta.title }}">
+    <meta property="og:description" content="{{ article_meta.description }}">
+    {% if article_meta.image %}<meta property="og:image" content="{{ article_meta.image }}">{% endif %}
+    <meta property="og:url" content="{{ public_url }}">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="Markletto">
+    {% else %}
     <title>Markletto</title>
+    {% endif %}
     <link rel="icon" href="{{ url_for('static', path='/favicon.svg') }}" type="image/svg+xml">
     <link href="{{ url_for('static', path='/css/tailwind.css') }}" rel="stylesheet">
     <link href="{{ url_for('static', path='/css/styles.css') }}" rel="stylesheet">
