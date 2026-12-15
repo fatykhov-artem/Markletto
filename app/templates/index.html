@@ -1,0 +1,63 @@
+{# Adapted from TapNote's editor template; see LICENSE. #}
+{% extends "base.html" %}
+
+{% block content %}
+<main class="container mx-auto max-w-3xl px-4 py-8">
+    <header class="mb-6 flex flex-wrap items-baseline justify-between gap-3">
+        <h1 class="text-2xl font-bold">Markletto</h1>
+        <nav class="flex flex-wrap items-center gap-4" aria-label="Article actions">
+            <a class="underline" href="{{ url_for('home') }}">New article</a>
+            <span id="article-sharing"{% if not public_url %} hidden{% endif %}>
+                <button type="button" class="rounded-full border px-3 py-1" id="copy-article-link">Copy link</button>
+                <a class="underline" id="public-article-link"{% if public_url %} href="{{ public_url }}"{% endif %}>Public link</a>
+            </span>
+        </nav>
+    </header>
+    <p id="copy-status" class="text-sm" role="status"></p>
+    <form id="draft-editor" method="post" class="space-y-4"
+          action="{{ publish_path or url_for('publish_new_article').path }}"
+          data-article-path="{{ article_path or '' }}"
+          data-new-article="{{ 'false' if draft else 'true' }}"
+          data-public-origin="{{ request.app.state.public_origin }}"
+          data-image-upload-path="{{ url_for('create_image').path }}"
+          data-preview-url="{{ url_for('preview').path }}">
+        <div>
+            <label for="draft-title" class="block text-sm">Title</label>
+            <input id="draft-title" name="title" maxlength="200" class="w-full border-b px-2 py-2"
+                   value="{{ draft.title if draft else '' }}">
+        </div>
+        <div>
+            <label for="author-name" class="block text-sm">Author name</label>
+            <input id="author-name" name="author_name" maxlength="120" class="w-full border-b px-2 py-2"
+                   value="{{ draft.author_name if draft else '' }}">
+        </div>
+        <div>
+            <label for="content" class="block text-sm">Markdown</label>
+            <p id="editor-hint" class="mb-2 text-sm text-neutral-600">Readers see your changes only after you choose Publish.</p>
+            {# The HTML parser strips the first LF immediately after an opening textarea. #}
+            <textarea id="content" name="content" rows="6" maxlength="200000"
+                      class="w-full resize-none overflow-y-hidden border p-4 focus-visible:outline-2"
+                      aria-describedby="editor-hint" placeholder="write in markdown">{{ "\n" }}{{ draft.markdown if draft else '' }}</textarea>
+        </div>
+        <div class="flex flex-wrap justify-end gap-2">
+            <input id="image-input" type="file" accept="image/png,image/jpeg,image/webp" hidden aria-label="Select an image">
+            <button type="button" id="image-button" class="rounded-full border border-black px-4 py-2 hover:bg-black hover:text-white">Add image</button>
+            <button type="button" id="preview-button" class="rounded-full border border-black px-4 py-2 hover:bg-black hover:text-white">Preview</button>
+            <button type="submit" id="publish-button" class="rounded-full border border-black px-4 py-2 hover:bg-black hover:text-white">Publish</button>
+        </div>
+        <p id="editor-status" class="text-sm" role="status" aria-live="polite"></p>
+        <p id="image-status" class="text-sm" role="status"></p>
+        <noscript><p>JavaScript is required to publish and preview articles.</p></noscript>
+    </form>
+    <section id="draft-preview" class="mt-8 border-t pt-4" aria-labelledby="preview-title" hidden>
+        <h2 id="preview-title" class="text-lg font-bold">Preview</h2>
+        <div id="preview-content" class="markdown-content overflow-x-auto break-words"></div>
+    </section>
+</main>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', path='/js/editor.js') }}" defer></script>
+<script src="{{ url_for('static', path='/js/drafts.js') }}" defer></script>
+<script src="{{ url_for('static', path='/js/article.js') }}" defer></script>
+{% endblock %}

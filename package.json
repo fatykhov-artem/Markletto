@@ -1,0 +1,12 @@
+{
+  "name": "markletto",
+  "private": true,
+  "scripts": {
+    "build:css": "tailwindcss -i app/styles/tailwind.css -o app/static/css/tailwind.css --minify",
+    "test": "node --test tests/frontend/*.test.cjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

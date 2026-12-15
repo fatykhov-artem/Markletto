@@ -1,0 +1,196 @@
+import asyncio
+import warnings
+from io import BytesIO
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from PIL import Image, ImageOps
+from sqlalchemy import delete, insert, select
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
+
+from app.authors import author_token, create_author, lookup_author, require_same_origin, set_author_cookie
+from app.markdown import image_urls
+from app.models import Article, MediaImage, article_images
+
+router = APIRouter()
+PRIVATE = {"Cache-Control": "private, no-store"}
+IMAGE_HEADERS = {
+    **PRIVATE,
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+MAX_UPLOAD = 5 * 1024 * 1024
+MAX_PIXELS = 16_000_000
+MAX_DIMENSION = 8192
+MAX_STORED = 24 * 1024 * 1024
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+warnings.filterwarnings("error", category=Image.DecompressionBombWarning)
+
+
+def media_error(status: int, detail: str) -> HTTPException:
+    return HTTPException(status, detail, headers=PRIVATE)
+
+
+async def read_upload(request: Request) -> bytearray:
+    data = bytearray()
+    try:
+        async with asyncio.timeout(20):
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > MAX_UPLOAD:
+                    raise media_error(413, "Images must be at most 5 MiB")
+                data.extend(chunk)
+    except TimeoutError:
+        raise media_error(408, "Image upload timed out") from None
+    except ClientDisconnect:
+        raise media_error(400, "Image upload was interrupted") from None
+    return data
+
+
+class CappedImageBuffer(BytesIO):
+    def write(self, data: bytes) -> int:
+        if self.tell() + len(data) > MAX_STORED:
+            raise media_error(413, "Decoded image is too large to store")
+        return super().write(data)
+
+
+def normalize_image(data: bytearray, format_name: str) -> bytes:
+    """Validate raster content and save only decoded pixels, without metadata."""
+    try:
+        source = BytesIO(data)
+        with Image.open(source, formats=[format_name]) as image:
+            if (
+                image.format != format_name
+                or getattr(image, "n_frames", 1) != 1
+                or image.get_format_mimetype() == "image/apng"
+            ):
+                raise media_error(415, "Only single-frame PNG, JPEG and WebP images are allowed")
+            width, height = image.size
+            if max(width, height) > MAX_DIMENSION or width * height > MAX_PIXELS:
+                raise media_error(413, "Image dimensions are too large")
+            image.verify()
+        source.seek(0)
+        with Image.open(source, formats=[format_name]) as image:
+            image.load()
+            oriented = ImageOps.exif_transpose(image)
+            alpha = "A" in oriented.getbands() or "transparency" in oriented.info
+            pixels = oriented.convert("RGBA" if alpha else "RGB")
+            pixels.info.clear()
+            output = CappedImageBuffer()
+            pixels.save(output, format="PNG")
+            return output.getvalue()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise media_error(413, "Image dimensions are too large") from None
+    except (OSError, ValueError, SyntaxError, EOFError):
+        raise media_error(415, "Invalid or unsupported image") from None
+
+
+def upload_image(request: Request, data: bytearray, format_name: str) -> Response:
+    png = normalize_image(data, format_name)
+    root = request.app.state.media_dir
+    image_id = uuid4()
+    with Session(request.app.state.engine) as session:
+        cookie = author_token(request)
+        author_id = lookup_author(session, cookie) if cookie is not None else None
+        token = None
+        if author_id is None:
+            author_id, token = create_author(session)
+        session.add(MediaImage(id=image_id, author_id=author_id))
+        session.flush()
+        path = stored_path(root, image_id)
+        root.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as file:
+            try:
+                file.write(png)
+            except BaseException:
+                file.close()
+                path.unlink(missing_ok=True)
+                raise
+        # If commit's outcome is uncertain, preserve the file; without the
+        # committed row no request can serve it.
+        session.commit()
+        response = Response(
+            status_code=201,
+            headers={**PRIVATE, "Location": request.url_for("get_image", image_id=image_id).path},
+        )
+        if token is not None:
+            set_author_cookie(response, token)
+        return response
+
+
+@router.post("/media/images", status_code=201)
+async def create_image(request: Request, _: Annotated[None, Depends(require_same_origin)]):
+    content_type = request.headers.get("content-type", "").lower()
+    format_name = FORMATS.get(content_type)
+    if format_name is None or request.headers.get("content-encoding", "identity") != "identity":
+        raise media_error(415, "Upload a PNG, JPEG or WebP image")
+    async with request.app.state.media_upload_slots:
+        data = await read_upload(request)
+        return await run_in_threadpool(upload_image, request, data, format_name)
+
+
+def stored_path(root: Path, image_id: UUID) -> Path:
+    return root / f"{image_id}.png"
+
+
+@router.head("/media/images/{image_id}", include_in_schema=False, name="head_image")
+@router.get("/media/images/{image_id}", name="get_image")
+def get_image(request: Request, image_id: UUID):
+    with Session(request.app.state.engine) as session:
+        image = session.get(MediaImage, image_id)
+        if image is None:
+            raise media_error(404, "Image not found")
+        published = session.scalar(select(
+            select(article_images.c.image_id)
+            .join(Article, Article.id == article_images.c.article_id)
+            .where(
+                article_images.c.image_id == image_id,
+                Article.status == "published",
+                Article.author_id == image.author_id,
+            ).exists()
+        ))
+        if not published:
+            token = author_token(request)
+            if token is None or lookup_author(session, token) != image.author_id:
+                raise media_error(404, "Image not found")
+    path = stored_path(request.app.state.media_dir, image_id)
+    if not path.is_file():
+        raise media_error(404, "Image not found")
+    return FileResponse(path, media_type="image/png", headers=IMAGE_HEADERS)
+
+
+def update_article_images(request: Request, session: Session, article: Article) -> None:
+    """Replace references in the same transaction as the published Markdown."""
+    prefix = request.url_for("get_image", image_id=UUID(int=0)).path.rsplit("/", 1)[0] + "/"
+    origin = urlsplit(request.app.state.public_origin)
+    ids = set()
+    for url in image_urls(article.markdown):
+        parsed = urlsplit(url)
+        if parsed.scheme and (
+            parsed.scheme != origin.scheme or parsed.netloc != origin.netloc
+        ):
+            continue
+        if parsed.path.startswith(prefix):
+            suffix = parsed.path.removeprefix(prefix)
+            try:
+                image_id = UUID(suffix)
+            except ValueError:
+                continue
+            if suffix == str(image_id):
+                ids.add(image_id)
+    session.execute(delete(article_images).where(article_images.c.article_id == article.id))
+    if ids:
+        owned = session.scalars(
+            select(MediaImage.id).where(MediaImage.id.in_(ids), MediaImage.author_id == article.author_id)
+        ).all()
+        if owned:
+            session.execute(insert(article_images), [
+                {"article_id": article.id, "image_id": image_id} for image_id in owned
+            ])

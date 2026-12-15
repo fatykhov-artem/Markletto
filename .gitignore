@@ -1,0 +1,19 @@
+# AI agents and local configuration
+/.ai/
+/.opencode/
+/AGENTS.md
+/opencode.json
+/opencode.jsonc
+/.superpowers/
+/.worktrees/
+docs
+
+# Local settings and build/tool caches
+.env
+.env.*
+!.env.example
+/.venv/
+/var/media/
+/node_modules/
+__pycache__/
+.pytest_cache/

@@ -1,0 +1,20 @@
+# Optional, local-only PostgreSQL. Use a distinct project and database for tests.
+services:
+  db:
+    image: postgres:17.9-alpine
+    environment:
+      POSTGRES_DB: ${MARKLETTO_POSTGRES_DB:-markletto}
+      POSTGRES_USER: ${MARKLETTO_POSTGRES_USER:-markletto}
+      POSTGRES_PASSWORD: ${MARKLETTO_POSTGRES_PASSWORD:?Set MARKLETTO_POSTGRES_PASSWORD for local PostgreSQL}
+    ports:
+      - "127.0.0.1:${MARKLETTO_POSTGRES_PORT:-55440}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

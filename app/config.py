@@ -1,0 +1,48 @@
+from pathlib import Path
+
+from pydantic import AnyHttpUrl, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="MARKLETTO_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    database_url: SecretStr
+    public_origin: AnyHttpUrl = AnyHttpUrl("https://localhost:8000")
+    media_dir: Path = Path("var/media")
+
+    @field_validator("public_origin")
+    @classmethod
+    def require_https_origin(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if (
+            value.scheme != "https"
+            or value.path not in (None, "/")
+            or value.username is not None
+            or value.password is not None
+            or value.query is not None
+            or value.fragment is not None
+        ):
+            raise ValueError("Use an HTTPS origin without credentials, path, query or fragment")
+        return value
+
+    @field_validator("database_url")
+    @classmethod
+    def require_postgresql(cls, value: SecretStr) -> SecretStr:
+        message = "Use postgresql+psycopg:// with an explicit database name"
+        try:
+            url = make_url(value.get_secret_value())
+        except (ArgumentError, ValueError):
+            raise ValueError(message) from None
+        if url.drivername != "postgresql+psycopg" or not url.database:
+            raise ValueError(message)
+        if "dbname" in url.query:
+            raise ValueError("Specify the database name only in the URL path, not in dbname")
+        return value

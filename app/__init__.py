@@ -1,0 +1,1 @@
+"""Markletto application."""
