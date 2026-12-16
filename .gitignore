@@ -15,6 +15,7 @@ docs
 .envrc
 /certs/
 /backups/
+/markletto-ui/
 *.pem
 *.key
 *.p12

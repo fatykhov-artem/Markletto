@@ -5,6 +5,9 @@ services:
       MARKLETTO_DATABASE_URL: ${MARKLETTO_DATABASE_URL:?Set the PostgreSQL DSN}
       MARKLETTO_PUBLIC_ORIGIN: ${MARKLETTO_PUBLIC_ORIGIN:-https://localhost:8000}
       MARKLETTO_MEDIA_DIR: /data/media
+      AI_ENABLED: "${AI_ENABLED:-true}"
+      DEFAULT_THEME: "${DEFAULT_THEME:-dark}"
+      THEME_SWITCHER_ENABLED: "${THEME_SWITCHER_ENABLED:-true}"
     depends_on:
       db:
         condition: service_healthy

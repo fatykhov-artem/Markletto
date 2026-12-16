@@ -13,6 +13,13 @@ def anyio_backend():
 
 
 @pytest.fixture
+def default_editor_settings(monkeypatch):
+    monkeypatch.setenv("AI_ENABLED", "true")
+    monkeypatch.setenv("DEFAULT_THEME", "dark")
+    monkeypatch.setenv("THEME_SWITCHER_ENABLED", "true")
+
+
+@pytest.fixture
 def test_database(monkeypatch):
     url = os.environ.get("MARKLETTO_TEST_DATABASE_URL")
     if not url:

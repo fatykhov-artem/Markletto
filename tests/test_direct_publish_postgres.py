@@ -1,5 +1,6 @@
+import json
 import re
-from html import unescape
+from datetime import datetime
 from uuid import UUID
 
 import pytest
@@ -12,8 +13,14 @@ from test_drafts_postgres import apps, browser
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 
-async def test_one_publish_action_creates_and_updates_public_article(apps):
-    source = "\n# First  \n\n```python\nprint('<x>')\n```\n\n</textarea><b>literal</b>\n\n<script>literal</script>\n"
+async def test_one_publish_action_creates_and_updates_public_article(apps, default_editor_settings):
+    source = (
+        "\n# First  \n\n## Second\n\n### Third\n\n#### Fourth\n\n"
+        'A [link](https://example.test/ "<table>") and **bold** text.\n\n> Quote\n\n- Bullet\n\n1. Numbered\n\n---\n\n'
+        '![<table>](/fixture.png "</table>") and `<table>`.\n\n'
+        "| A | B |\n| --- | --- |\n| One | Two |\n\n"
+        "```python\nprint('<x>')\n```\n\n</textarea><b>literal</b>\n\n<script>literal</script>\n"
+    )
     data = {"title": 'Article "<title>"', "author_name": "A <Writer>", "markdown": source}
     app = apps()
     async with LifespanManager(app) as manager, browser(manager) as owner, browser(manager) as reader:
@@ -31,9 +38,29 @@ async def test_one_publish_action_creates_and_updates_public_article(apps):
         assert "no-store" in page.headers["cache-control"]
         assert "<h1>First</h1>" in page.text and 'class="tok-' in page.text
         assert "<script>literal" not in page.text
-        assert "A &lt;Writer&gt;" in page.text and "Copy link" in page.text
+        assert "A &lt;Writer&gt;" in page.text
+        assert '<body class="mk-ui min-h-screen published-article" data-theme="dark">' in page.text
+        assert '<main class="page">' in page.text
+        assert '<article id="article-content" class="article-body markdown-content">' in page.text
+        assert '<h2>Second</h2>' in page.text and '<h3>Third</h3>' in page.text and '<h4>Fourth</h4>' in page.text
+        for element in (
+            "<blockquote>", "<ul>", "<ol>", "<hr", "<pre><code",
+            'aria-label="Table"><table>', 'href="https://example.test/"',
+        ):
+            assert element in page.text
+        assert page.text.count('<div class="table-scroll"') == 1
+        assert 'title="&lt;table&gt;"' in page.text
+        assert 'alt="&lt;table&gt;" title="&lt;/table&gt;"' in page.text
+        assert "<code>&lt;table&gt;</code>" in page.text
+        assert not any(control in page.text for control in ("Copy link", "New article", "<nav", "<button", "js/article.js"))
         assert "<textarea" not in page.text and "js/drafts.js" not in page.text
         date = re.search(r'<time datetime="([^"]+)"', page.text)[1]
+        assert f'<time datetime="{date}">{datetime.fromisoformat(date):%d.%m.%Y}</time>' in page.text
+        light = await reader.get(public + "?theme=light")
+        assert '<body class="mk-ui min-h-screen published-article" data-theme="light">' in light.text
+        canonical = f'<link rel="canonical" href="{app.state.public_origin + public}">'
+        assert canonical in page.text and canonical in light.text
+        assert 'data-theme="dark"' in (await reader.get(public + "?theme=other")).text
         assert (await reader.put(public, json=data, headers=WRITE_HEADERS)).status_code == 404
         assert (await reader.post("/author", headers=WRITE_HEADERS)).status_code == 204
         assert (await reader.put(public, json=data, headers=WRITE_HEADERS)).status_code == 404
@@ -49,10 +76,17 @@ async def test_one_publish_action_creates_and_updates_public_article(apps):
         assert editor.status_code == 200
         assert "no-store" in editor.headers["cache-control"]
         assert '<button type="submit" id="publish-button"' in editor.text
+        assert '<body class="mk-ui min-h-screen markletto-editor" data-theme="dark">' in editor.text
         assert "Save changes" not in editor.text and "Edit article" not in editor.text
-        assert "Copy link" in editor.text and "New article" in editor.text
-        textarea = re.search(r'<textarea\b[^>]*>(.*?)</textarea>', editor.text, re.S)[1]
-        assert unescape(textarea.removeprefix("\n")) == source
+        assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', editor.text) == [
+            "publish-button", "editor-ai", "editor-theme",
+        ]
+        assert "Article tools" not in editor.text and "draft-preview" not in editor.text
+        initial_source = re.search(r'<script type="application/json" id="editor-source">(.*?)</script>', editor.text, re.S)
+        assert json.loads(initial_source[1]) == source
+        article_form = re.search(r'<form id="draft-editor"[\s\S]*?</form>', editor.text)[0]
+        assert "<textarea" not in article_form
+        assert '<textarea class="prompt-field" aria-label="AI prompt"' in editor.text
         assert "A &lt;Writer&gt;" in editor.text
 
         changes = {"title": "Changed title", "author_name": "New byline", "markdown": "# Updated\n"}
@@ -73,6 +107,17 @@ async def test_one_publish_action_creates_and_updates_public_article(apps):
         assert row.id != public_id and row.status == "published"
         assert row.markdown == changes["markdown"] and row.updated_at > row.created_at
         assert row.published_at.isoformat() == date
+
+
+async def test_public_article_uses_fallbacks_for_blank_title_and_author(apps):
+    async with LifespanManager(apps()) as manager, browser(manager) as owner, browser(manager) as reader:
+        created = await owner.post("/articles", json={
+            "title": "   ", "author_name": "   ", "markdown": "Published content",
+        }, headers=WRITE_HEADERS)
+        assert created.status_code == 201
+        page = await reader.get(created.headers["location"])
+        assert '<h1 class="article-title">Untitled article</h1>' in page.text
+        assert "<span>Anonymous</span>" in page.text
 
 
 async def test_republish_changes_only_fields_submitted_by_the_editor(apps):

@@ -1,6 +1,7 @@
 from pathlib import Path
+from typing import Literal
 
-from pydantic import AnyHttpUrl, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -18,6 +19,9 @@ class Settings(BaseSettings):
     database_url: SecretStr
     public_origin: AnyHttpUrl = AnyHttpUrl("https://localhost:8000")
     media_dir: Path = Path("var/media")
+    ai_enabled: bool = Field(default=True, validation_alias="AI_ENABLED")
+    default_theme: Literal["dark", "light"] = Field(default="dark", validation_alias="DEFAULT_THEME")
+    theme_switcher_enabled: bool = Field(default=True, validation_alias="THEME_SWITCHER_ENABLED")
 
     @field_validator("public_origin")
     @classmethod

@@ -1,15 +1,32 @@
 # Markletto
 
-Markletto v0.1.0 is a small, registration-free Markdown publishing app inspired by [TapNote](https://github.com/vorniches/tapnote). Write an article, preview it, and publish it at a permanent URL.
+Markletto v0.1.0 is a small, registration-free Markdown publishing app inspired by [Telegraph](https://telegra.ph/). Write an article in the visual editor and publish it at a permanent URL.
 
 ## Features
 
-- Markdown preview with tables, highlighted code on published pages, and copy buttons for code and public links.
-- Upload PNG, JPEG, or WebP images (up to 5 MiB). Files are validated, stored locally, and accessible to readers only once referenced by a published article.
+- The visual editor formats Markdown as you type or paste. Undo restores the literal text of an automatic conversion; redo reapplies it. Published pages support tables and highlighted code.
+- Select text to open the formatting toolbar for bold, italic, strikethrough, links, or inline code. Use **+** beside a block to add one, or drag its handle to reorder the article. Undo and redo apply to formatting and block changes.
+- Choose **Image** in the **+** menu to open the file picker. If you cancel, use **Add image** in the block to retry. Uploaded images appear at column width and are visible to readers only after publication.
+- Existing uploaded PNG, JPEG, and WebP images remain available in articles. The upload API validates and stores files locally and makes them available to readers only when a published article references them.
 - Edit on the public URL in the browser that owns the article. **Publish** updates the article without changing its link or original publication date. Other readers see only the published version.
 - The editor warns about unsaved changes when the browser supports the warning. Published pages include server-rendered Open Graph metadata.
 
-The stack is Python, FastAPI, Uvicorn, SQLAlchemy, psycopg, PostgreSQL, Alembic, Jinja2, Tailwind CSS, and vanilla JavaScript. Markdown rendering uses markdown-it-py, nh3, and Pygments; image validation uses Pillow.
+The stack is Python, FastAPI, Uvicorn, SQLAlchemy, psycopg, PostgreSQL, Alembic, Jinja2, Tailwind CSS, and JavaScript with ProseMirror. Markdown rendering uses markdown-it-py, nh3, and Pygments; image validation uses Pillow.
+
+After changing `app/editor/` or its dependencies, run `npm ci` and `npm run build:editor`. This regenerates the editor assets and third-party notices in `app/static/editor/` and the local AI worker in `app/editor_runtime/`. Docker serves both without a Node.js runtime.
+
+## Local AI models
+
+Open **Local AI settings**, choose a model, and click **Save** to download and initialize it. The model runs in the browser with WebLLM; article content is not sent to an AI service. The initial download fetches the pinned model files from Hugging Face and GitHub. Model files are reused from the browser cache when available; opening the editor never starts a download or resumes a model.
+
+| Model | Initial model files |
+| --- | ---: |
+| Qwen2.5 0.5B Instruct (`q4f32_1`) | 291 MB |
+| Qwen2.5 1.5B Instruct (`q4f32_1`) | 882 MB |
+
+These are decimal file sizes, not GPU memory requirements. Local AI requires WebGPU, a compatible GPU, available browser storage, and a secure context. Set `AI_ENABLED=false` to hide the AI controls and disable the AI worker.
+
+When the model is ready, select text and choose **Edit with AI** in the floating toolbar. Enter an instruction and press **Enter** or **Generate**. **Shift+Enter** adds a new line in the prompt, and **Escape** closes the panel without applying a pending answer. Only the selection and instruction are sent to the local model. A successful edit can be undone or redone and becomes public only when you choose **Publish**. AI block generation is not enabled yet.
 
 ## Quick start with Docker Compose
 
@@ -69,4 +86,6 @@ For a backup without an update, run `docker compose start app` after confirming 
 
 ## Credits and license
 
-Markletto reuses parts of the [TapNote](https://github.com/vorniches/tapnote) interface and editor by Sergei Vorniches. The original MIT terms and copyright notice are preserved in [LICENSE](LICENSE).
+Markletto is released under the MIT License; see [LICENSE](LICENSE).
+
+The interface follows the minimal editor design of [Telegraph](https://telegra.ph/) as a design reference; the Markletto implementation is independent. Bundled icons are from [Lucide](https://lucide.dev) (ISC), and the editor bundle includes its dependency notices in `app/static/editor/THIRD-PARTY.txt`.

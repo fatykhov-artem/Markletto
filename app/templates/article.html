@@ -1,30 +1,23 @@
 {% extends "base.html" %}
 
+{% block legacy_styles %}{% endblock %}
+{% block body_class %}mk-ui min-h-screen published-article{% endblock %}
+{% block body_theme %} data-theme="{{ 'light' if request.query_params.get('theme') == 'light' else 'dark' }}"{% endblock %}
+
 {% block content %}
-<main class="container mx-auto max-w-3xl px-4 py-8">
-    <article>
-        <header class="mb-6 border-b pb-4">
-            <h1 class="text-2xl font-bold break-words">{{ article.title or "Untitled article" }}</h1>
-            <p class="mt-2 text-sm text-neutral-600 break-words">
-                {{ article.author_name or "Anonymous" }} ·
-                <time datetime="{{ article.published_at.isoformat() }}">{{ article.published_at.strftime("%Y-%m-%d") }}</time>
-            </p>
-            <nav class="mt-3 flex flex-wrap items-center gap-3" aria-label="Article actions">
-                <a class="underline" href="{{ url_for('home') }}">New article</a>
-                <button type="button" class="rounded-full border px-3 py-1" id="copy-article-link">Copy link</button>
-                <a class="underline" id="public-article-link" href="{{ public_url }}">Public link</a>
-            </nav>
-            <p id="copy-status" class="mt-2 text-sm" role="status"></p>
-        </header>
-        <div id="article-content" class="markdown-content overflow-x-auto break-words">{{ article_html | safe }}</div>
-    </article>
+<main class="page">
+    <header class="article-header">
+        <h1 class="article-title">{{ article_meta.title }}</h1>
+        <p class="article-meta">
+            <span>{{ article.author_name | trim or "Anonymous" }}</span>
+            <span class="meta-divider" aria-hidden="true">|</span>
+            <time datetime="{{ article.published_at.isoformat() }}">{{ article.published_at.strftime("%d.%m.%Y") }}</time>
+        </p>
+    </header>
+    <article id="article-content" class="article-body markdown-content">{{ article_html | safe }}</article>
 </main>
 {% endblock %}
 
 {% block extra_head %}
 <link href="{{ url_for('static', path='/css/highlight.css') }}" rel="stylesheet">
-{% endblock %}
-
-{% block extra_js %}
-<script src="{{ url_for('static', path='/js/article.js') }}" defer></script>
 {% endblock %}

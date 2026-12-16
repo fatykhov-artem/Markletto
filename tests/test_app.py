@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 
 @pytest.fixture
-async def client(monkeypatch, anyio_backend):
+async def client(monkeypatch, anyio_backend, default_editor_settings):
     from app.main import create_app
 
     # Reserve a port without listening: no risk of reaching a real database.
@@ -32,10 +32,77 @@ async def test_home_renders_markletto_without_database(client):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "<title>Markletto</title>" in response.text
-    assert 'name="content"' in response.text
+    assert 'type="hidden" id="content" name="content"' in response.text
+    article_form = re.search(r'<form id="draft-editor"[\s\S]*?</form>', response.text)[0]
+    assert 'id="visual-editor"' in article_form and "<textarea" not in article_form
     assert re.findall(r'<button type="submit"[^>]*>(.*?)</button>', response.text) == ["Publish"]
     assert "Save draft" not in response.text
     assert "My drafts" not in response.text
+    assert '<body class="mk-ui min-h-screen markletto-editor" data-theme="dark">' in response.text
+    for placeholder in ("Title", "Your name"):
+        assert f'placeholder="{placeholder}"' in response.text
+    assert 'id="editor-ai"' in response.text and "/icons/markletto/ai-button.svg" in response.text
+    assert 'id="editor-theme"' in response.text and 'aria-pressed="false"' in response.text
+
+
+@pytest.mark.anyio
+async def test_editor_keeps_only_the_three_primary_controls(client):
+    page = await client.get("/")
+    assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', page.text) == [
+        "publish-button", "editor-ai", "editor-theme",
+    ]
+    for obsolete in (
+        "Article tools", "Preview", "New article", "Copy link",
+        'id="draft-preview"', "data-preview-url",
+        "data-image-upload-path", "js/article.js",
+    ):
+        assert obsolete not in page.text
+
+
+@pytest.mark.anyio
+async def test_local_ai_worker_is_served_with_a_separate_policy(client):
+    page = await client.get("/")
+    assert 'id="model-dialog"' in page.text and "Create local magic" in page.text
+    assert 'data-worker-url="/static/editor/local-ai-worker.js"' in page.text
+    assert page.text.count("<details ") == 1
+    assert "wasm-unsafe-eval" not in page.headers["content-security-policy"]
+    assert "huggingface.co" not in page.headers["content-security-policy"]
+    worker = await client.get("/static/editor/local-ai-worker.js")
+    assert worker.status_code == 200 and worker.headers["content-type"].startswith("text/javascript")
+    policy = worker.headers["content-security-policy"]
+    assert "script-src 'self' 'wasm-unsafe-eval'" in policy
+    assert "https://huggingface.co" in policy and "worker-src 'none'" in policy
+    assert "'unsafe-eval'" not in policy
+    for method in ("GET", "HEAD"):
+        alternate = await client.request(method, "/static/editor/%2e/local-ai-worker.js")
+        assert alternate.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_editor_mounts_inline_upload_and_hidden_format_toolbar(client):
+    page = await client.get("/")
+    assert 'data-upload-url="/media/images"' in page.text
+    assert re.findall(r'<input\b[^>]*type="file"[^>]*>', page.text) == [
+        '<input type="file" data-image-file accept="image/png,image/jpeg,image/webp" hidden>',
+    ]
+    assert re.search(r'<template data-image-slot-template>[\s\S]*?data-pick-image type="button">Add image</button>', page.text)
+    assert 'role="toolbar" aria-label="Text formatting" hidden' in page.text
+    assert re.findall(r'data-mark="([^"]+)"', page.text) == ["strong", "em", "strike", "link", "code"]
+    gate = re.search(r'<button\b[^>]*data-ai-edit[^>]*>', page.text)[0]
+    assert all(attribute in gate for attribute in ('aria-label="Edit with AI"', 'aria-controls="ai-prompt"', "disabled"))
+    assert 'id="ai-prompt" aria-labelledby="ai-prompt-title" hidden' in page.text
+
+
+@pytest.mark.anyio
+async def test_editor_block_menu_matches_handoff_and_keeps_ai_inactive(client):
+    page = await client.get("/")
+    assert re.findall(r'data-block-kind="([^"]+)"', page.text) == [
+        "text", "heading-1", "heading-2", "heading-3", "heading-4", "image",
+        "quote", "bullet-list", "numbered-list", "divider",
+    ]
+    assert 'aria-haspopup="menu" aria-controls="editor-add-menu" aria-expanded="false"' in page.text
+    assert 'id="editor-add-menu" role="menu" aria-label="Add block" hidden' in page.text
+    assert re.search(r'<button class="menu-item magic-item"[^>]*disabled[^>]*>[\s\S]*?Generate with AI', page.text)
 
 
 @pytest.mark.anyio
@@ -45,15 +112,67 @@ async def test_home_references_served_static_assets(client):
     assert {url.split("/static/")[1] for url in assets} == {
         "favicon.svg",
         "css/tailwind.css",
-        "css/styles.css",
-        "js/editor.js",
+        "css/design-system.css",
+        "editor/visual-editor.css",
+        "editor/visual-editor.js",
+        "icons/markletto/ai-button.svg",
+        "icons/markletto/ai.svg",
+        "icons/markletto/bold.svg",
+        "icons/markletto/bullet-list.svg",
+        "icons/markletto/chevron-down.svg",
+        "icons/markletto/close.svg",
+        "icons/markletto/code.svg",
+        "icons/markletto/corner-down-left.svg",
+        "icons/markletto/divider.svg",
+        "icons/markletto/drag-handle.svg",
+        "icons/markletto/heading-1.svg",
+        "icons/markletto/heading-2.svg",
+        "icons/markletto/heading-3.svg",
+        "icons/markletto/heading-4.svg",
+        "icons/markletto/image.svg",
+        "icons/markletto/italic.svg",
+        "icons/markletto/link.svg",
+        "icons/markletto/moon.svg",
+        "icons/markletto/numbered-list.svg",
+        "icons/markletto/paragraph.svg",
+        "icons/markletto/plus.svg",
+        "icons/markletto/quote.svg",
+        "icons/markletto/send.svg",
+        "icons/markletto/strikethrough.svg",
+        "js/editor-theme.js",
         "js/drafts.js",
-        "js/article.js",
     }
     for url in assets:
         response = await client.get(url)
         assert response.status_code == 200, url
         assert response.content
+
+
+@pytest.mark.anyio
+async def test_design_system_serves_local_fonts_icons_and_licenses(client):
+    css = await client.get("/static/css/design-system.css")
+    assert css.status_code == 200 and "text/css" in css.headers["content-type"]
+    assert ".mk-ui" in css.text and '[data-theme="light"]' in css.text
+    assert "color-scheme: dark" in css.text
+    assert "fonts.googleapis" not in css.text and "@import" not in css.text
+    urls = re.findall(r'url\("(\.\./fonts/[^"]+\.woff2)"\)', css.text)
+    assert set(urls) == {
+        f"../fonts/noto-sans/{subset}-{style}.woff2"
+        for subset in ("latin", "cyrillic")
+        for style in ("normal", "italic")
+    }
+    for path in set(urls):
+        response = await client.get("/static/" + path.removeprefix("../"))
+        assert response.status_code == 200 and response.content.startswith(b"wOF2")
+        assert response.headers["content-type"] == "font/woff2"
+    for path in ("ai.svg", "moon.svg", "sun.svg", "plus.svg", "send.svg", "corner-down-left.svg"):
+        response = await client.get(f"/static/icons/markletto/{path}")
+        assert response.status_code == 200 and b"<svg" in response.content
+        assert response.headers["content-type"] == "image/svg+xml"
+    license = await client.get("/static/fonts/noto-sans/OFL.txt")
+    assert license.status_code == 200 and "SIL OPEN FONT LICENSE" in license.text
+    license = await client.get("/static/icons/markletto/LICENSE-LUCIDE.txt")
+    assert license.status_code == 200 and "Lucide" in license.text
 
 
 @pytest.mark.anyio
@@ -64,9 +183,61 @@ async def test_health_reports_database_unavailability(client):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("ai", "switcher", "theme"),
+    [("false", "true", "light"), ("true", "false", "light"), ("false", "false", "dark")],
+)
+async def test_editor_appearance_follows_settings(monkeypatch, ai, switcher, theme):
+    from app.main import create_app
+
+    monkeypatch.setenv("MARKLETTO_DATABASE_URL", "postgresql+psycopg://127.0.0.1:1/unused")
+    monkeypatch.setenv("AI_ENABLED", ai)
+    monkeypatch.setenv("THEME_SWITCHER_ENABLED", switcher)
+    monkeypatch.setenv("DEFAULT_THEME", theme)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test",
+    ) as client:
+        page = await client.get("/")
+        if ai == "false":
+            for method in ("GET", "HEAD"):
+                for path in ("/static/editor/local-ai-worker.js", "/static/editor/%2e/local-ai-worker.js"):
+                    worker = await client.request(method, path)
+                    assert worker.status_code == 404
+    assert page.status_code == 200
+    assert f'data-theme="{theme}"' in page.text
+    assert ('id="editor-ai"' in page.text) == (ai == "true")
+    assert ("Generate with AI" in page.text) == (ai == "true")
+    assert ("Create local magic" in page.text) == (ai == "true")
+    assert ("data-worker-url" in page.text) == (ai == "true")
+    assert ("Edit with AI" in page.text) == (ai == "true")
+    assert ('id="ai-prompt"' in page.text) == (ai == "true")
+    assert ('id="editor-theme"' in page.text) == (switcher == "true")
+    assert ("js/editor-theme.js" in page.text) == (switcher == "true")
+
+
+def test_settings_reject_unknown_editor_theme(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setenv("MARKLETTO_DATABASE_URL", "postgresql+psycopg://127.0.0.1:1/unused")
+    monkeypatch.setenv("DEFAULT_THEME", "surprise")
+    with pytest.raises(ValidationError, match="default_theme|DEFAULT_THEME"):
+        Settings(_env_file=None)
+
+
+def test_editor_settings_have_documented_defaults(monkeypatch):
+    from app.config import Settings
+
+    for key in ("AI_ENABLED", "DEFAULT_THEME", "THEME_SWITCHER_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+    settings = Settings(database_url="postgresql+psycopg://127.0.0.1:1/unused", _env_file=None)
+    assert (settings.ai_enabled, settings.default_theme, settings.theme_switcher_enabled) == (True, "dark", True)
+
+
+@pytest.mark.anyio
 async def test_markdown_preview_supports_required_formatting(client):
     source = (
-        "# Heading\n\n**bold** and *italic*\n\n> Quote\n\n"
+        "# Heading\n\n#### &#8232;First&#8232;Second\n\nEnd&#8232;\n\n"
+        "**bold** and *italic* and ~~strike~~ and \\*literal\\*\n\n> Quote\n\n"
         "1. One\n2. Two\n\n- Bullet\n\n[link](https://example.test/)\n\n"
         "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```python\nprint('<x>')\n```\n"
     )
@@ -74,6 +245,7 @@ async def test_markdown_preview_supports_required_formatting(client):
     assert response.status_code == 200
     for html in (
         "<h1>Heading</h1>", "<strong>bold</strong>", "<em>italic</em>",
+        "<s>strike</s>", "*literal*", "<h4><br>\nFirst<br>\nSecond</h4>", "<p>End<br>\n</p>",
         "<blockquote>", "<ol>", "<ul>", 'href="https://example.test/"',
         "<table>", "<pre><code", "&lt;x&gt;",
     ):

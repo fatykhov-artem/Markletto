@@ -2,8 +2,8 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
@@ -17,6 +17,11 @@ from app.drafts import PAGE_HEADERS, router as drafts_router
 from app.media import router as media_router
 
 APP_DIR = Path(__file__).resolve().parent
+AI_WORKER_CSP = (
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; "
+    "connect-src https://huggingface.co https://*.cdn.hf.co "
+    "https://cas-bridge.xethub.hf.co https://raw.githubusercontent.com data:"
+)
 
 
 def create_app() -> FastAPI:
@@ -39,8 +44,29 @@ def create_app() -> FastAPI:
     app.include_router(author_router)
     app.include_router(drafts_router)
     app.include_router(media_router)
+
+    @app.api_route("/static/editor/local-ai-worker.js", methods=["GET", "HEAD"], include_in_schema=False)
+    def ai_worker():
+        if not settings.ai_enabled:
+            raise HTTPException(status_code=404)
+        return FileResponse(
+            APP_DIR / "editor_runtime" / "local-ai-worker.js",
+            media_type="text/javascript",
+            headers={
+                "Content-Security-Policy": AI_WORKER_CSP,
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-cache",
+            },
+        )
+
     app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
     app.state.templates = Jinja2Templates(directory=APP_DIR / "templates")
+    app.state.templates.env.globals.update(
+        editor_ai_enabled=settings.ai_enabled,
+        editor_default_theme=settings.default_theme,
+        editor_theme_switcher_enabled=settings.theme_switcher_enabled,
+    )
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):

@@ -1,0 +1,77 @@
+import {Fragment} from "prosemirror-model";
+import {NodeSelection, Selection} from "prosemirror-state";
+import {closeHistory} from "prosemirror-history";
+import {schema} from "./markdown.mjs";
+
+const {paragraph, heading, blockquote, bullet_list, ordered_list, list_item,
+    horizontal_rule, image_placeholder} = schema.nodes;
+let nextImageSlot = 0;
+
+const createBlock = {
+    text: () => paragraph.create(),
+    ...Object.fromEntries([1, 2, 3, 4].map(level => [`heading-${level}`, () => heading.create({level})])),
+    image: () => image_placeholder.create({id: String(++nextImageSlot)}),
+    quote: () => blockquote.create(null, paragraph.create()),
+    "bullet-list": () => bullet_list.create({tight: true}, list_item.create(null, paragraph.create())),
+    "numbered-list": () => ordered_list.create({tight: true}, list_item.create(null, paragraph.create())),
+    divider: () => horizontal_rule.create(),
+};
+
+function isEmpty(node) {
+    if (node.isTextblock) return node.content.size === 0;
+    if (node.type === image_placeholder) return true;
+    return [blockquote, bullet_list, ordered_list, list_item].includes(node.type) &&
+        node.childCount === 1 && isEmpty(node.firstChild);
+}
+
+function selectBlock(tr, at) {
+    const $at = tr.doc.resolve(at);
+    const node = $at.nodeAfter;
+    const selection = node.isAtom
+        ? NodeSelection.create(tr.doc, at)
+        : Selection.findFrom($at, 1, true) || Selection.near($at);
+    return tr.setSelection(selection);
+}
+
+export function insertBlock(state, index, kind) {
+    if (!Object.hasOwn(createBlock, kind) || !Number.isInteger(index) || index < 0 || index >= state.doc.childCount) return null;
+    const at = state.doc.resolve(0).posAtIndex(index);
+    const current = state.doc.child(index);
+    const end = at + current.nodeSize;
+    const block = createBlock[kind]();
+    const start = isEmpty(current) ? at : end;
+    const content = block.isAtom && end === state.doc.content.size
+        ? Fragment.fromArray([block, paragraph.create()])
+        : block;
+    return selectBlock(state.tr.replaceWith(start, end, content), start).scrollIntoView();
+}
+
+export function moveBlock(state, fromIndex, slot) {
+    const {doc} = state;
+    if (!Number.isInteger(fromIndex) || !Number.isInteger(slot) ||
+        fromIndex < 0 || fromIndex >= doc.childCount || slot < 0 || slot > doc.childCount ||
+        slot === fromIndex || slot === fromIndex + 1) return null;
+    const from = Math.min(fromIndex, slot);
+    const to = Math.max(fromIndex + 1, slot);
+    const $root = doc.resolve(0);
+    const at = $root.posAtIndex(from);
+    const moved = doc.child(fromIndex);
+    const blocks = [];
+    for (let i = from; i < to; i++) if (i !== fromIndex) blocks.push(doc.child(i));
+    if (slot < fromIndex) blocks.unshift(moved);
+    else blocks.push(moved);
+    const end = $root.posAtIndex(to);
+    const movedAt = slot < fromIndex ? at : end - moved.nodeSize;
+    const tr = state.tr.replaceWith(at, end, Fragment.fromArray(blocks));
+    return selectBlock(tr, movedAt);
+}
+
+export function dispatchBlockChange(view, tr) {
+    if (!tr) return;
+    if (!tr.docChanged) {
+        view.dispatch(tr);
+        return;
+    }
+    view.dispatch(closeHistory(tr));
+    view.dispatch(closeHistory(view.state.tr));
+}

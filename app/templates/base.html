@@ -1,4 +1,3 @@
-{# Adapted from TapNote by Sergei Vorniches; see LICENSE. #}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -19,10 +18,11 @@
     {% endif %}
     <link rel="icon" href="{{ url_for('static', path='/favicon.svg') }}" type="image/svg+xml">
     <link href="{{ url_for('static', path='/css/tailwind.css') }}" rel="stylesheet">
-    <link href="{{ url_for('static', path='/css/styles.css') }}" rel="stylesheet">
+    {% block legacy_styles %}<link href="{{ url_for('static', path='/css/styles.css') }}" rel="stylesheet">{% endblock %}
+    <link href="{{ url_for('static', path='/css/design-system.css') }}" rel="stylesheet">
     {% block extra_head %}{% endblock %}
 </head>
-<body class="bg-white text-black min-h-screen">
+<body class="{% block body_class %}bg-white text-black min-h-screen{% endblock %}"{% block body_theme %}{% endblock %}>
     {% block content %}{% endblock %}
     {% block extra_js %}{% endblock %}
 </body>

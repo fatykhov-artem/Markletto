@@ -67,3 +67,20 @@
 .markdown-content pre .tok-vi { color: #19177C } /* Name.Variable.Instance */
 .markdown-content pre .tok-vm { color: #19177C } /* Name.Variable.Magic */
 .markdown-content pre .tok-il { color: #666 } /* Literal.Number.Integer.Long */
+
+/* Preserve readable syntax highlighting on the dark article surface. */
+.published-article[data-theme="dark"] pre span[class^="tok-"] { color: inherit; }
+.published-article[data-theme="dark"] pre span:is(
+    .tok-k, .tok-kc, .tok-kd, .tok-kn, .tok-kp, .tok-kr, .tok-kt, .tok-ow
+) { color: #ff7b72; }
+.published-article[data-theme="dark"] pre span:is(
+    .tok-s, .tok-sa, .tok-sb, .tok-sc, .tok-dl, .tok-sd, .tok-s2, .tok-se, .tok-sh,
+    .tok-si, .tok-sx, .tok-sr, .tok-s1, .tok-ss, .tok-m, .tok-mb, .tok-mf,
+    .tok-mh, .tok-mi, .tok-mo, .tok-il
+) { color: #a5d6ff; }
+.published-article[data-theme="dark"] pre span:is(
+    .tok-c, .tok-ch, .tok-cm, .tok-cp, .tok-cpf, .tok-c1, .tok-cs, .tok-go
+) { color: #a1a1a1; }
+.published-article[data-theme="dark"] pre span:is(
+    .tok-nb, .tok-nc, .tok-nd, .tok-nf, .tok-fm
+) { color: #d2a8ff; }

@@ -1,0 +1,207 @@
+import {Fragment, Slice} from "prosemirror-model";
+import {EditorState, Plugin, Selection, TextSelection} from "prosemirror-state";
+import {baseKeymap, chainCommands, createParagraphNear, liftEmptyBlock, newlineInCode, splitBlock} from "prosemirror-commands";
+import {closeHistory, history, redo, undo} from "prosemirror-history";
+import {keymap} from "prosemirror-keymap";
+import {splitListItem} from "prosemirror-schema-list";
+import {parseMarkdown, schema} from "./markdown.mjs";
+import {deleteImageBlock} from "./images.mjs";
+
+const {paragraph, heading, blockquote, bullet_list, ordered_list, list_item, horizontal_rule, hard_break} = schema.nodes;
+const MAX_SOURCE = 200_000;
+
+function finishFormatting(view, tr) {
+    view.dispatch(closeHistory(tr));
+    // Neither subsequent typing nor undo of it should merge into this conversion.
+    view.dispatch(closeHistory(view.state.tr));
+}
+
+function blockShortcut($cursor) {
+    const node = $cursor.parent;
+    if (node.type !== paragraph || $cursor.parentOffset !== node.content.size) return null;
+    if (node.childCount > 1 || !node.firstChild?.isText || node.firstChild.marks.length) return null;
+    const text = node.textContent;
+    const headings = /^(#{1,4}) $/.exec(text);
+    const order = /^(\d{1,9})[.)] $/.exec(text);
+    let replacement, cursorOffset;
+    if (headings) {
+        replacement = heading.create({level: headings[1].length});
+        cursorOffset = 1;
+    } else if (text === "> ") {
+        replacement = blockquote.create(null, paragraph.create());
+        cursorOffset = 2;
+    } else if (order || /^[-+*] $/.test(text)) {
+        const type = order ? ordered_list : bullet_list;
+        const attrs = order ? {order: Number(order[1]), tight: true} : {tight: true};
+        replacement = type.create(attrs, list_item.create(null, paragraph.create()));
+        cursorOffset = 3;
+    } else if (/^(?:---|--- |[*]{3} |_{3} )$/.test(text)) {
+        replacement = Fragment.fromArray([horizontal_rule.create(), paragraph.create()]);
+        cursorOffset = 2;
+    } else {
+        return null;
+    }
+    const from = $cursor.before();
+    const index = $cursor.index(-1);
+    const content = Fragment.from(replacement);
+    if (!$cursor.node(-1).canReplace(index, index + 1, content)) return null;
+    return state => {
+        const tr = state.tr.replaceWith(from, $cursor.after(), content);
+        return tr.setSelection(TextSelection.create(tr.doc, from + cursorOffset));
+    };
+}
+
+function inlineShortcut($cursor, typed) {
+    const {node, offset} = $cursor.parent.childBefore($cursor.parentOffset);
+    if (!node?.isText || node.marks.some(mark => ["code", "literal"].includes(mark.type.name))) return null;
+    const end = $cursor.pos;
+    const before = node.text.slice(0, $cursor.parentOffset - offset);
+    const escape = /(^|[^\\])((?:\\\\)*)\\([!-/:-@[-`{-~])$/.exec(before);
+    if (escape && typed.endsWith(escape[3])) {
+        return state => {
+            const literal = schema.marks.literal.create();
+            const tr = state.tr.replaceWith(end - 2, end, schema.text(escape[3], literal.addToSet(node.marks)));
+            return tr.setSelection(TextSelection.create(tr.doc, end - 1)).setStoredMarks(node.marks);
+        };
+    }
+    if (!/[*_~`)]$/.test(typed)) return null;
+    const text = before.slice(-2000);
+    const candidates = text.matchAll(/(?:\[{1}|`+|[*_~]+)/g);
+    // Candidate discovery is bounded; Markdown-it, not the regexp, decides the syntax.
+    let count = 0;
+    for (const match of candidates) {
+        if (++count > 32) break;
+        const start = match.index;
+        if (start > 0 && !/[\s([{>"'.,:;!?/]/.test(text[start - 1]) && match[0] !== "`") continue;
+        const raw = text.slice(start);
+        const parsed = parseMarkdown(raw);
+        const result = parsed.firstChild;
+        if (parsed.childCount !== 1 || result.type !== paragraph || !result.childCount) continue;
+        // The entire suffix must be a single formatting span, not a match in older text.
+        const whole = result.firstChild.marks.find(mark => {
+            for (let i = 0; i < result.childCount; i++) {
+                if (!mark.isInSet(result.child(i).marks)) return false;
+            }
+            return true;
+        });
+        if (!whole) continue;
+        const from = end - raw.length;
+        const content = Fragment.fromArray(
+            Array.from({length: result.childCount}, (_, i) => {
+                const child = result.child(i);
+                return child.mark(node.marks.reduce((set, mark) => mark.addToSet(set), child.marks));
+            }),
+        );
+        return state => {
+            const tr = state.tr.replaceWith(from, end, content);
+            return tr.setSelection(TextSelection.create(tr.doc, from + content.size)).setStoredMarks(node.marks);
+        };
+    }
+    return null;
+}
+
+export function typeMarkdown(view, from, to, typed, defaultInput) {
+    if (view.composing || view.state.doc.resolve(from).parent.type.spec.code) return false;
+    const literal = defaultInput();
+    const $cursor = literal.selection.$from;
+    if (!$cursor.parent.isTextblock || !$cursor.depth) return false;
+    const transform = blockShortcut($cursor) || inlineShortcut($cursor, typed);
+    if (!transform) return false;
+    view.dispatch(literal);
+    finishFormatting(view, transform(view.state));
+    return true;
+}
+
+function plainContent(text) {
+    const parts = [];
+    text.split("\n").forEach((line, index) => {
+        if (index) parts.push(hard_break.create());
+        if (line) parts.push(schema.text(line));
+    });
+    return Fragment.fromArray(parts);
+}
+
+export function pasteMarkdown(view, input) {
+    if (!input || input.length > MAX_SOURCE) return false;
+    const {state} = view;
+    const text = input.replace(/\r\n?/g, "\n").replace(/\u0000/g, "\uFFFD");
+    if (state.selection.$from.parent.type.spec.code) {
+        view.dispatch(closeHistory(state.tr.insertText(text)));
+        return true;
+    }
+    const plain = plainContent(text);
+    const plainSlice = new Slice(Fragment.from(paragraph.create(null, plain)), 1, 1);
+    const literal = state.tr.replaceSelection(plainSlice);
+    if (!text.trim()) {
+        view.dispatch(closeHistory(literal));
+        return true;
+    }
+    const converted = parseMarkdown(text);
+    const formattedSlice = converted.childCount === 1 && converted.firstChild.type === paragraph
+        ? new Slice(converted.content, 1, 1)
+        : new Slice(converted.content, 0, 0);
+    const desired = state.tr.replaceSelection(formattedSlice);
+    if (desired.doc.lastChild.isAtom && !desired.doc.lastChild.isTextblock) {
+        desired.insert(desired.doc.content.size, paragraph.create());
+        desired.setSelection(TextSelection.atEnd(desired.doc));
+    }
+    view.dispatch(closeHistory(literal));
+    if (!view.state.doc.eq(desired.doc)) {
+        // The two alternatives were built against the same selection. Replace their
+        // minimal differing range using the engine's diff, including block boundaries.
+        const start = view.state.doc.content.findDiffStart(desired.doc.content);
+        let {a, b} = view.state.doc.content.findDiffEnd(desired.doc.content);
+        const overlap = start - Math.min(a, b);
+        if (overlap > 0) { a += overlap; b += overlap; }
+        let tr = view.state.tr.replace(start, a, desired.doc.slice(start, b));
+        if (!tr.doc.eq(desired.doc)) {
+            tr = view.state.tr.replaceWith(0, view.state.doc.content.size, desired.doc.content);
+        }
+        tr.setSelection(Selection.fromJSON(tr.doc, desired.selection.toJSON()));
+        finishFormatting(view, tr);
+    }
+    return true;
+}
+
+const breakLine = (state, dispatch) => {
+    if (!state.selection.$from.parent.isTextblock) return false;
+    if (dispatch) dispatch(state.tr.replaceSelectionWith(hard_break.create(), false).scrollIntoView());
+    return true;
+};
+
+const markdownInput = new Plugin({
+    props: {
+        handleTextInput: typeMarkdown,
+        handleDOMEvents: {
+            paste(view, event) {
+                if (view.composing) return false;
+                event.preventDefault();
+                pasteMarkdown(view, event.clipboardData?.getData("text/plain"));
+                return true;
+            },
+            drop(_view, event) {
+                event.preventDefault();
+                return true;
+            },
+        },
+        handleClick(_view, _pos, event) {
+            if (!event.target.closest?.("a")) return false;
+            event.preventDefault();
+            return true;
+        },
+    },
+});
+
+export function createEditorState(doc) {
+    return EditorState.create({doc, plugins: [
+        history(),
+        markdownInput,
+        keymap({
+            "Mod-z": undo, "Shift-Mod-z": redo, "Mod-y": redo,
+            Backspace: deleteImageBlock, Delete: deleteImageBlock,
+            Enter: chainCommands(newlineInCode, createParagraphNear, splitListItem(list_item), liftEmptyBlock, splitBlock),
+            "Shift-Enter": chainCommands(newlineInCode, breakLine),
+        }),
+        keymap(baseKeymap),
+    ]});
+}

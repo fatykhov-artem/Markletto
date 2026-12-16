@@ -18,21 +18,9 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         authorName: {value: articlePath ? "Author" : ""},
         markdown: {value: articlePath ? "# Text" : ""},
     };
-    const imageListeners = new Map();
-    fields.markdown.maxLength = 200_000;
-    Object.assign(fields.markdown, {
-        setRangeText(value, start, end) {
-            this.value = this.value.slice(0, start) + value + this.value.slice(end);
-        },
-        dispatchEvent() { formListeners.get("input")(); },
-        focus() {},
-    });
     const elements = {
         "draft-editor": reader ? null : {
-            dataset: {
-                articlePath, newArticle: String(!articlePath && !legacy), previewUrl: "/preview",
-                publicOrigin: origin, imageUploadPath: "/media/images",
-            },
+            dataset: {articlePath, newArticle: String(!articlePath && !legacy)},
             action: origin + (legacy ? "/drafts/old/publish" : "/articles"),
             addEventListener(name, callback) { formListeners.set(name, callback); },
         },
@@ -40,13 +28,7 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         "author-name": fields.authorName,
         content: fields.markdown,
         "publish-button": {},
-        "preview-button": {addEventListener() {}},
         "editor-status": {},
-        "public-article-link": {},
-        "article-sharing": {hidden: !articlePath},
-        "image-input": {addEventListener(name, callback) { imageListeners.set(name, callback); }},
-        "image-button": {addEventListener() {}},
-        "image-status": {},
     };
     vm.runInNewContext(script, {
         document: {
@@ -63,7 +45,6 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
             },
         },
         URL,
-        Event,
         fetch,
     });
     return {
@@ -76,13 +57,6 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         },
         status: () => elements["editor-status"].textContent,
         href: () => location.href,
-        sharing: () => elements["public-article-link"].href,
-        upload: (file) => {
-            elements["image-input"].files = [file];
-            return imageListeners.get("change")();
-        },
-        markdown: () => fields.markdown.value,
-        uploadStatus: () => elements["image-status"].textContent,
     };
 }
 
@@ -118,7 +92,6 @@ test("first publish takes one POST, updates the current URL and clears the warni
     assert.equal(calls[0][1].method, "POST");
     assert.equal(calls[0][1].headers["X-Markletto-Intent"], "author-write");
     assert.equal(editor.href(), origin + publicPath);
-    assert.equal(editor.sharing(), origin + publicPath);
     assert.equal(editor.warning(), false);
     editor.change("markdown", "# Updated");
     await editor.publish();
@@ -180,7 +153,7 @@ test("legacy publish reports a conflict rather than treating a reverted retry as
     editor.change("title", "");
     await editor.publish();
     assert.match(editor.status(), /already public/);
-    assert.equal(editor.sharing(), undefined);
+    assert.equal(editor.href(), origin + "/");
 });
 
 test("edits made during publication remain dirty; the sent snapshot becomes the baseline", async () => {
@@ -245,78 +218,4 @@ test("first publications serialize across tabs and fail closed without Web Locks
     assert.equal(count, 2);
     assert.equal(unsupported.warning(), true);
     assert.match(unsupported.status(), /supports Web Locks/);
-});
-
-test("upload inserts a private Markdown image and a subsequent Publish includes it", async () => {
-    const path = "/media/images/123e4567-e89b-42d3-a456-426614174000";
-    const file = {type: "image/png", size: 125};
-    let payload;
-    const editor = openEditor({
-        locks: {request: (key, run) => {
-            assert.equal(key, "markletto-create-draft");
-            return run();
-        }},
-        fetch: async (url, options) => {
-            if (url === "/media/images") {
-                assert.equal(options.body, file);
-                assert.equal(options.headers["Content-Type"], "image/png");
-                assert.equal(options.headers["X-Markletto-Intent"], "author-write");
-                return createResponse(path);
-            }
-            payload = JSON.parse(options.body);
-            return createResponse();
-        },
-    });
-    await editor.upload(file);
-    assert.equal(editor.warning(), true);
-    assert.equal(editor.markdown(), `![Image](${path})`);
-    await editor.publish();
-    assert.equal(payload.markdown, editor.markdown());
-    assert.equal(editor.warning(), false);
-});
-
-test("rejected upload does not insert a link or mark the editor dirty", async () => {
-    const editor = openEditor({
-        articlePath: publicPath,
-        locks: {request: (_key, run) => run()},
-        fetch: async () => ({status: 415}),
-    });
-    await editor.upload({type: "image/png", size: 125});
-    assert.match(editor.uploadStatus(), /not a supported image/);
-    assert.equal(editor.markdown(), "# Text");
-    assert.equal(editor.warning(), false);
-});
-
-test("insertion at the Markdown limit succeeds, but newer text cannot exceed it", async () => {
-    const path = "/media/images/123e4567-e89b-42d3-a456-426614174000";
-    const insertion = `\n\n![Image](${path})`;
-    const fits = "x".repeat(200_000 - insertion.length);
-    const file = {type: "image/png", size: 125};
-    let complete;
-    const buffer = new Promise((resolve) => { complete = resolve; });
-    const editor = openEditor({locks: {request: (_key, run) => run()}, fetch: () => buffer});
-    editor.change("markdown", fits);
-    const uploading = editor.upload(file);
-    editor.change("markdown", fits + "x");
-    complete(createResponse(path));
-    await uploading;
-    assert.ok(editor.markdown() === fits + "x", "existing Markdown must not change");
-    assert.match(editor.uploadStatus(), /200,000/);
-
-    editor.change("markdown", fits);
-    await editor.upload(file);
-    assert.equal(editor.markdown().length, 200_000);
-    assert.ok(editor.markdown().endsWith(insertion));
-});
-
-test("the image goes at the end of the document rather than into a fenced example", async () => {
-    const example = "```text\nexample\n```\n";
-    const path = "/media/images/123e4567-e89b-42d3-a456-426614174000";
-    const editor = openEditor({
-        locks: {request: (_key, run) => run()},
-        fetch: async () => createResponse(path),
-    });
-    editor.change("markdown", example);
-    await editor.upload({type: "image/png", size: 125});
-    assert.equal(editor.markdown(), `${example}\n\n![Image](${path})`);
 });

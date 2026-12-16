@@ -3,10 +3,22 @@
   "private": true,
   "scripts": {
     "build:css": "tailwindcss -i app/styles/tailwind.css -o app/static/css/tailwind.css --minify",
+    "build:editor": "node scripts/build-editor.mjs",
     "test": "node --test tests/frontend/*.test.cjs"
   },
   "devDependencies": {
+    "@mlc-ai/web-llm": "0.2.89",
     "@tailwindcss/cli": "4.3.5",
+    "esbuild": "0.28.2",
+    "markdown-it": "15.1.0",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-markdown": "1.14.2",
+    "prosemirror-model": "1.25.13",
+    "prosemirror-schema-list": "1.6.1",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.44.4",
     "tailwindcss": "4.3.5"
   }
 }

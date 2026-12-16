@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
+from markdown_it.common.utils import escapeHtml
 from nh3 import Cleaner
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
@@ -26,12 +27,35 @@ def highlight_fence(code: str, language: str, _attrs: str) -> str:
     return highlight(code, lexer, CODE_FORMATTER)
 
 
-_parser = MarkdownIt("commonmark", {"html": False}).enable("table")
-_description_parser = MarkdownIt("commonmark", {"html": True}).enable("table")
+_parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+_description_parser = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
 _highlighted_parser = (
     MarkdownIt("commonmark", {"html": False, "highlight": highlight_fence})
-    .enable("table")
+    .enable(["table", "strikethrough"])
 )
+
+
+def render_text_with_line_separators(tokens, index, _options, _env):
+    # Keep visual line breaks inside a heading without allowing raw HTML.
+    return escapeHtml(tokens[index].content).replace("\u2028", "<br>\n")
+
+
+_parser.renderer.rules["text"] = render_text_with_line_separators
+_highlighted_parser.renderer.rules["text"] = render_text_with_line_separators
+
+
+def render_table_open(renderer, tokens, idx, options, env):
+    wrapper = '<div class="table-scroll" tabindex="0" role="region" aria-label="Table">'
+    return wrapper + renderer.renderToken(tokens, idx, options, env)
+
+
+def render_table_close(renderer, tokens, idx, options, env):
+    return renderer.renderToken(tokens, idx, options, env) + "</div>\n"
+
+
+# Insert scroll containers only for actual table tokens in published articles.
+_highlighted_parser.add_render_rule("table_open", render_table_open)
+_highlighted_parser.add_render_rule("table_close", render_table_close)
 
 
 def image_src(value: str) -> str | None:
@@ -82,12 +106,18 @@ def markdown_description(source: str) -> str:
 _cleaner = Cleaner(
     tags={
         "p", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "blockquote",
-        "ol", "ul", "li", "a", "pre", "code", "br", "hr", "table", "thead",
-        "tbody", "tr", "th", "td", "span", "img",
+        "ol", "ul", "li", "a", "pre", "code", "br", "hr", "s", "table", "thead",
+        "tbody", "tr", "th", "td", "span", "img", "div",
     },
-    attributes={"a": {"href", "title"}, "ol": {"start"}, "img": {"src", "alt", "title"}},
+    attributes={
+        "a": {"href", "title"}, "ol": {"start"}, "img": {"src", "alt", "title"},
+        "div": {"tabindex", "role", "aria-label"},
+    },
     attribute_filter=filter_attribute,
-    allowed_classes={"span": {f"tok-{name}" for name in STANDARD_TYPES.values() if name}},
+    allowed_classes={
+        "span": {f"tok-{name}" for name in STANDARD_TYPES.values() if name},
+        "div": {"table-scroll"},
+    },
     url_schemes={"http", "https", "mailto"},
     link_rel="noopener noreferrer",
 )

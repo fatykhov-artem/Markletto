@@ -1,0 +1,255 @@
+import MarkdownIt from "markdown-it";
+import {Fragment, Schema} from "prosemirror-model";
+import {schema as commonmark, MarkdownParser, MarkdownSerializer, MarkdownSerializerState,
+    defaultMarkdownParser, defaultMarkdownSerializer} from "prosemirror-markdown";
+
+const alignment = token => /^(?:text-align:)(left|right|center)$/.exec(token.attrGet("style") || "")?.[1] || null;
+
+export function safeLink(value) {
+    if (!value || /[\s\\\x00-\x1f]/u.test(value)) return null;
+    const scheme = /^([a-z][a-z\d+.-]*):/i.exec(value)?.[1].toLowerCase();
+    return !scheme || ["https", "http", "mailto"].includes(scheme) ? value : null;
+}
+
+function safeImage(value) {
+    if (!safeLink(value)) return null;
+    if (value.startsWith("/") && !value.startsWith("//")) return value;
+    try {
+        const url = new URL(value);
+        if (url.protocol === "https:" && url.hostname && !url.username && !url.password) return value;
+    } catch { /* Relative or invalid external URL. */ }
+    return null;
+}
+
+function cell(tag) {
+    return {
+        content: "inline*",
+        attrs: {align: {default: null}},
+        toDOM: node => [tag, {"data-align": node.attrs.align}, 0],
+    };
+}
+
+const nodes = commonmark.spec.nodes
+    .update("doc", {content: "(block | image_placeholder)+"})
+    .update("heading", {...commonmark.spec.nodes.get("heading"), content: "inline*"})
+    .update("horizontal_rule", {...commonmark.spec.nodes.get("horizontal_rule"), toDOM: () => ["hr"]})
+    .update("image", {
+        ...commonmark.spec.nodes.get("image"),
+        draggable: false,
+        toDOM: ({attrs}) => ["img", {src: safeImage(attrs.src), alt: attrs.alt || "", title: attrs.title}],
+    })
+    .append({
+        image_placeholder: {
+            // Temporary image slots belong only to the top-level document.
+            atom: true, isolating: true,
+            attrs: {id: {default: null}},
+            toDOM: () => ["div", {class: "image-block", contenteditable: "false"},
+                ["span", {class: "image-placeholder"}, "Add image"]],
+        },
+        soft_break: {inline: true, group: "inline", selectable: false, toDOM: () => ["span", " "]},
+        table: {group: "block", content: "table_row+", atom: true, isolating: true,
+            toDOM: () => ["div", {class: "table-scroll", contenteditable: "false"}, ["table", ["tbody", 0]]]},
+        table_row: {content: "(table_header | table_cell)+", toDOM: () => ["tr", 0]},
+        table_header: cell("th"),
+        table_cell: cell("td"),
+    });
+
+const marks = commonmark.spec.marks
+    .update("link", {
+        ...commonmark.spec.marks.get("link"),
+        toDOM: ({attrs}) => ["a", {href: safeLink(attrs.href), title: attrs.title, rel: "noopener noreferrer"}, 0],
+    })
+    .addBefore("code", "strike", {toDOM: () => ["s", 0]})
+    .addBefore("code", "literal", {inclusive: false, toDOM: () => ["span", 0]});
+
+export const schema = new Schema({nodes, marks});
+export const markdownIt = new MarkdownIt("commonmark", {html: false}).enable(["table", "strikethrough"]);
+const lineSeparator = "\u2028";
+markdownIt.core.ruler.after("text_join", "editor_line_separator", state => {
+    for (const token of state.tokens) {
+        if (token.type !== "inline") continue;
+        token.children = token.children.flatMap(child => {
+            if (child.type !== "text" || !child.content.includes(lineSeparator)) return [child];
+            const result = [];
+            child.content.split(lineSeparator).forEach((part, i) => {
+                if (i) result.push(new state.Token("hardbreak", "br", 0));
+                if (part) {
+                    const text = new state.Token("text", "", 0);
+                    text.content = part;
+                    result.push(text);
+                }
+            });
+            return result;
+        });
+    }
+});
+const parser = new MarkdownParser(schema, markdownIt, {
+    ...defaultMarkdownParser.tokens,
+    ordered_list: {block: "ordered_list", getAttrs: (token, tokens, i) => ({
+        ...defaultMarkdownParser.tokens.ordered_list.getAttrs(token, tokens, i),
+        order: Number(token.attrGet("start") ?? 1),
+    })},
+    s: {mark: "strike"},
+    softbreak: {node: "soft_break"},
+    image: {node: "image", getAttrs: token => ({
+        src: token.attrGet("src"),
+        title: token.attrGet("title"),
+        alt: markdownIt.renderer.renderInlineAsText(token.children || [], markdownIt.options, {}),
+    })},
+    table: {block: "table"},
+    thead: {ignore: true},
+    tbody: {ignore: true},
+    tr: {block: "table_row"},
+    th: {block: "table_header", getAttrs: token => ({align: alignment(token)})},
+    td: {block: "table_cell", getAttrs: token => ({align: alignment(token)})},
+});
+
+const baseNodes = defaultMarkdownSerializer.nodes;
+const baseMarks = defaultMarkdownSerializer.marks;
+const textOptions = {escapeExtraCharacters: /[<>&=)|]/g};
+const cellTextOptions = {escapeExtraCharacters: /[<>&=)]/g};
+const dest = value => `<${value.replace(/&/g, "&amp;").replace(/[<>\\]/g, "\\$&")}>`;
+const encodeBreaks = value => value.replace(/[\r\n]/g, char => `&#${char.charCodeAt(0)};`);
+const title = value => value == null ? "" :
+    ` "${encodeBreaks(value.replace(/&/g, "&amp;").replace(/[\\"]/g, "\\$&"))}"`;
+
+const lastList = new WeakMap();
+function renderList(state, node, parent, index, markers, start) {
+    // Blank lines alone do not separate same-kind lists in CommonMark.
+    const previous = lastList.get(state);
+    const alternate = previous?.parent === parent && previous.index === index - 1 &&
+        previous.type === node.type && !previous.alternate;
+    const marker = markers[alternate ? 1 : 0];
+    // Only the first item sets the starting number. Saturate later markers
+    // rather than exceeding CommonMark's nine-digit limit.
+    const lastNumber = start === null ? 0 : Math.min(start + node.childCount - 1, 999_999_999);
+    const width = start === null ? 0 : String(lastNumber).length;
+    state.renderList(node, " ".repeat(width + 2), i =>
+        `${start === null ? "" : String(Math.min(start + i, lastNumber)).padStart(width)}${marker} `);
+    lastList.set(state, {parent, index, type: node.type, alternate});
+}
+
+function codeDelimiter(text, open) {
+    let length = 1;
+    for (const [ticks] of text.matchAll(/`+/g)) length = Math.max(length, ticks.length + 1);
+    const fence = "`".repeat(length);
+    const needsPadding = /^`|`$/.test(text) || (text.startsWith(" ") && text.endsWith(" ") && /[^ ]/.test(text));
+    if (!needsPadding) return fence;
+    return open ? fence + " " : " " + fence;
+}
+
+const serializer = new MarkdownSerializer({
+    ...baseNodes,
+    bullet_list: (state, node, parent, index) => renderList(state, node, parent, index, "*-", null),
+    ordered_list: (state, node, parent, index) => renderList(state, node, parent, index, ".)", node.attrs.order),
+    text(state, node, parent, index) {
+        const preceding = parent.maybeChild(index - 1);
+        if (!preceding || ["soft_break", "hard_break"].includes(preceding.type.name)) {
+            // Markdown-it considers block markers after hard and soft line breaks
+            // too; the upstream serializer only escapes the first line of a block.
+            const prefix = /^[ \t]*/.exec(node.text)[0];
+            state.text(prefix.replace(/ /g, "&#32;").replace(/\t/g, "&#9;") +
+                state.esc(node.text.slice(prefix.length), true), false);
+        } else {
+            baseNodes.text(state, node, parent, index);
+        }
+    },
+    soft_break: state => state.write("\n"),
+    hard_break(state, node, parent, index) {
+        // A Markdown newline would terminate an ATX heading (or a paragraph at
+        // EOF). Unicode line separators keep these breaks inside the same block.
+        const next = parent.maybeChild(index + 1);
+        if (parent.type.name === "heading" || !next || next.type === node.type) {
+            // Entities survive Markdown-it's trimming at block boundaries.
+            state.write("&#8232;");
+        } else {
+            baseNodes.hard_break(state, node, parent, index);
+        }
+    },
+    image(state, {attrs}) {
+        state.write(`![${encodeBreaks(state.esc(attrs.alt || ""))}](${dest(attrs.src)}${title(attrs.title)})`);
+    },
+    code_block(state, node) {
+        if (!node.attrs.params.includes("`")) return baseNodes.code_block(state, node);
+        const length = Math.max(3, ...[...node.textContent.matchAll(/~{3,}/g)].map(m => m[0].length + 1));
+        const fence = "~".repeat(length);
+        state.write(`${fence}${node.attrs.params}\n`);
+        state.text(node.textContent, false);
+        state.write(`\n${fence}`);
+        state.closeBlock(node);
+    },
+    table(state, table) {
+        const writeRow = values => state.write(`| ${values.join(" | ")} |\n`);
+        table.forEach((row, _, index) => {
+            const values = [];
+            const separators = [];
+            row.forEach(cell => {
+                // Render inline syntax first; markdown-it then unescapes pipes at table-token level.
+                const inline = new MarkdownSerializerState(serializer.nodes, serializer.marks, {...cellTextOptions});
+                inline.renderInline(cell, false);
+                values.push(inline.out.replace(/\|/g, "\\|"));
+                separators.push(({left: ":---", right: "---:", center: ":---:"})[cell.attrs.align] || "---");
+            });
+            writeRow(values);
+            if (index === 0) writeRow(separators);
+        });
+        state.closeBlock(table);
+    },
+}, {
+    ...baseMarks,
+    literal: {open: "", close: "", mixable: true},
+    strike: {open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true},
+    link: {open: "[", close: (_, {attrs}) => `](${dest(attrs.href)}${title(attrs.title)})`},
+    code: {
+        open: (_, _mark, parent, index) => codeDelimiter(parent.child(index).text || "", true),
+        close: (_, _mark, parent, index) => codeDelimiter(parent.child(index - 1).text || "", false),
+        escape: false,
+    },
+}, textOptions);
+
+export const parseMarkdown = source => parser.parse(source);
+const emptyParagraph = node => node.type === schema.nodes.paragraph && !node.childCount;
+
+function persistable(doc) {
+    const blocks = [];
+    doc.forEach(block => {
+        if (block.type !== schema.nodes.image_placeholder && !emptyParagraph(block)) blocks.push(block);
+    });
+    return doc.copy(Fragment.fromArray(blocks));
+}
+
+export const serializeMarkdown = doc => serializer.serialize(persistable(doc));
+
+function canonicalMarks(node) {
+    if (node.isLeaf) return node;
+    const children = [];
+    node.forEach(child => {
+        if (!child.isText) {
+            children.push(canonicalMarks(child));
+            return;
+        }
+        const marks = child.marks.filter(mark => mark.type !== schema.marks.literal);
+        for (const piece of child.text.match(/\s+|\S+/gu)) {
+            // Markdown may move whitespace outside emphasis delimiters.
+            children.push(schema.text(piece, /\S/u.test(piece) || schema.marks.code.isInSet(marks) ? marks : []));
+        }
+    });
+    return node.copy(Fragment.fromArray(children));
+}
+
+export function markdownPreservesDocument(doc) {
+    const persisted = persistable(doc);
+    return canonicalMarks(persisted).eq(canonicalMarks(persistable(parseMarkdown(serializer.serialize(persisted)))));
+}
+
+export function openMarkdown(source) {
+    let doc = parseMarkdown(source);
+    if (!emptyParagraph(doc.lastChild)) {
+        doc = doc.copy(doc.content.append(Fragment.from(schema.nodes.paragraph.create())));
+    }
+    const initial = persistable(doc);
+    return {doc, toMarkdown: current => {
+        const content = persistable(current);
+        return content.eq(initial) ? source : serializer.serialize(content);
+    }};
+}
