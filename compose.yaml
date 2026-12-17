@@ -10,6 +10,10 @@ services:
       THEME_SWITCHER_ENABLED: "${THEME_SWITCHER_ENABLED:-true}"
       TITLE_MAX_LENGTH: "${TITLE_MAX_LENGTH:-100}"
       AUTHOR_NAME_MAX_LENGTH: "${AUTHOR_NAME_MAX_LENGTH:-50}"
+      MAX_JSON_BODY_BYTES: "${MAX_JSON_BODY_BYTES:-4194304}"
+      MAX_IMAGE_UPLOAD_BYTES: "${MAX_IMAGE_UPLOAD_BYTES:-5242880}"
+      MAX_MEDIA_STORAGE_BYTES: "${MAX_MEDIA_STORAGE_BYTES:-536870912}"
+      MEDIA_ORPHAN_MIN_AGE_HOURS: "${MEDIA_ORPHAN_MIN_AGE_HOURS:-24}"
     depends_on:
       db:
         condition: service_healthy
@@ -23,7 +27,15 @@ services:
     ports:
       - "127.0.0.1:${MARKLETTO_HTTPS_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2).close()"]
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, ssl, urllib.request;
+          ctx = ssl._create_unverified_context();
+          response = urllib.request.urlopen('https://127.0.0.1:8000/health', context=ctx, timeout=2);
+          assert response.status == 200 and json.load(response).get('status') == 'ok'
       interval: 3s
       timeout: 3s
       retries: 10

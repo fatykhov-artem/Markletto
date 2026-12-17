@@ -4,7 +4,7 @@ function workerError(code) {
     return Object.assign(new Error("The model worker could not complete its operation."), {code});
 }
 
-export function connectWorker(worker, onFatal = () => {}) {
+export function connectWorker(worker, onFatal = () => {}, inactivityMs = INACTIVITY_MS) {
     let id = 0;
     let failure = null;
     const pending = new Map();
@@ -45,7 +45,9 @@ export function connectWorker(worker, onFatal = () => {}) {
         if (data.type === "result") request.resolve(data.value);
         else request.reject(workerError(data.value));
     });
-    const waitForWorker = () => setTimeout(() => close(new Error("The model worker timed out.")), INACTIVITY_MS);
+    const waitForWorker = () => setTimeout(
+        () => fail(new Error("The model worker timed out.")), inactivityMs,
+    );
     function call(type, args = [], progress) {
         if (failure) return Promise.reject(failure);
         return new Promise((resolve, reject) => {
@@ -62,10 +64,10 @@ export function connectWorker(worker, onFatal = () => {}) {
     return {
         load: (id, progress) => call("load", [id], progress),
         unload: () => call("unload"),
-        generate: (messages, options) => call("generate", [messages, options]),
         budget: operation => call("budget", [operation]),
         operation: operation => call("operation", [operation]),
         interrupt: () => call("interrupt"),
+        deleteModel: id => call("deleteModel", [id]),
         close,
     };
 }

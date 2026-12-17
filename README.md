@@ -9,6 +9,7 @@ Markletto v0.1.0 is a small, registration-free Markdown publishing app inspired 
 - Choose **Image** in the **+** menu to open the file picker. If you cancel, use **Add image** in the block to retry. Uploaded images appear at column width and are visible to readers only after publication.
 - Existing uploaded PNG, JPEG, and WebP images remain available in articles. The upload API validates and stores files locally and makes them available to readers only when a published article references them.
 - Edit on the public URL in the browser that owns the article. **Publish** updates the article without changing its link or original publication date. Other readers see only the published version.
+- First publication retries reuse one idempotency key, so a lost response does not create a duplicate article or lose the newly issued author cookie. Republishing checks the loaded article version; a change made in another tab is reported as a conflict and the local edits remain in the editor instead of being overwritten silently.
 - The editor warns about unsaved changes when the browser supports the warning. Published pages include server-rendered Open Graph metadata.
 
 The stack is Python, FastAPI, Uvicorn, SQLAlchemy, psycopg, PostgreSQL, Alembic, Jinja2, Tailwind CSS, and JavaScript with ProseMirror. Markdown rendering uses markdown-it-py, nh3, and Pygments; image validation uses Pillow.
@@ -21,9 +22,9 @@ Open the **Ask AI** panel from the top AI button. When no model is selected, cho
 
 The [WebLLM](https://webllm.mlc.ai/models/) catalog in Markletto contains 23 builds: Qwen 3.5, 3, 2.5 and 2, Ministral 3, DeepSeek R1 Distill, Phi 3.5 Mini, and Gemma 4 E2B. The two original Qwen2.5 FP32 builds remain available. **Recommended** models appear first; this does not change your selection.
 
-The embedded catalog shows the initial download size in decimal MB or GB, tags, and marks a model **Downloaded** only when its required files are cached. Local AI requires WebGPU, a compatible GPU, available browser storage, and a secure context. FP16 builds require the WebGPU `shader-f16` feature. Catalog entries include license and model-card metadata; check the linked model card for license terms. Set `AI_ENABLED=false` to hide the AI editing controls and disable the AI worker; the top AI button remains visible as a disabled gray icon.
+The embedded catalog shows the initial download size in decimal MB or GB, tags, and marks a model **Downloaded** only when its required files are cached. Next to **Choose a model**, **Free space** is calculated from `navigator.storage.estimate()` (quota minus usage, not RAM or GPU memory) and shows **Unknown** when unavailable. Downloaded models can be removed with the visible trash button (`Delete model`) after a compact confirmation; model rows keep a fixed height and hide secondary tags instead of wrapping on narrow screens. If another cached model shares the same WASM library, that shared file is preserved. Removing the active model unloads it first. Interrupted downloads can be cleaned up from the catalog, and if storage fills up the panel reports the error while keeping the catalog and deletion available for retrying. A warning appears before installation when the known download size exceeds free storage. Deleting a model affects only that model's WebLLM cache entries; other models, AI history, drafts, theme settings and cookies are untouched. Local AI requires WebGPU, a compatible GPU, available browser storage, and a secure context. FP16 builds require the WebGPU `shader-f16` feature. Catalog entries include license and model-card metadata; check the linked model card for license terms. Set `AI_ENABLED=false` to hide the AI editing controls and disable the AI worker; the top AI button remains visible as a disabled gray icon.
 
-The unified Ask AI panel opens from the top AI button, **Edit with AI** in the floating toolbar, or **Generate with AI** in the **+** menu. When the model is ready, **Change** reopens the embedded catalog to switch models without losing the selected context, draft, or insertion anchor. Select text and choose **Edit with AI**, or choose **Generate with AI** in the **+** menu to insert new Markdown blocks after that block. Enter an instruction and press **Enter** or **Send**. **Shift+Enter** adds a new line; the close button or **Escape** closes the panel without applying a pending answer. The token counter adjusts to the model and selection, leaving room for a response. Each operation is independent: only the instruction and, for editing, the selected Markdown are passed to the local model. AI changes can be undone or redone and become public only when you choose **Publish**.
+The unified Ask AI panel opens from the top AI button, **Edit with AI** in the floating toolbar, or **Generate with AI** in the **+** menu. When the model is ready, **Change** reopens the embedded catalog to switch models without losing the selected context, draft, or insertion anchor. Select text and choose **Edit with AI**, or choose **Generate with AI** in the **+** menu to insert new Markdown blocks after that block. Enter an instruction and press **Enter** or **Send**. **Shift+Enter** adds a new line; while generating, the field stays editable for the next draft and the square **Stop** button interrupts the current request without unloading the model. The close button or **Escape** closes the panel without applying a pending answer. On narrow and landscape phone screens the panel is a modal bottom sheet with a full-screen backdrop, safe-area padding, and internal scrolling for history and the model list. Conversation history stays only in this browser, scoped to the current article or draft, and **Clear** removes it; it is never shown on public article pages or sent to the backend. An unsaved new article keeps its conversation in memory for that tab only, and publishing moves it to the new article scope. Saved history keeps the latest 40 messages. The token counter adjusts to the model and selection, leaving room for a response. Each operation is independent: only the instruction, conversations within budget, and, for editing, the selected Markdown are passed to the local model. AI changes can be undone or redone and become public only when you choose **Publish**.
 
 ## Quick start with Docker Compose
 
@@ -39,7 +40,7 @@ Install Docker with Compose v2 and use a browser with Web Locks support. The loc
    ```
 
    On native Linux with bind mounts, the key must be readable by the app's UID/GID `10001:10001`. For example, give that group read access with `sudo chgrp 10001 certs/key.pem` and `chmod 640 certs/key.pem`. Do not make the key world-readable. Never copy or publish the local CA private key.
-3. Run `docker compose up --build -d --wait`. The app applies Alembic migrations before starting. Open <https://localhost:8000/>. The `/health` endpoint checks the database connection.
+3. Run `docker compose up --build -d --wait` (or `python scripts/local_env.py run`, which also verifies source hashes and served assets). The app applies Alembic migrations before starting; its container healthcheck calls `/health`, which checks the database connection. Open <https://localhost:8000/>. Your browser must trust the local certificate; the helper script's TLS bypass only checks service readiness, not browser trust.
 
 | Variable | Purpose |
 | --- | --- |
@@ -50,6 +51,20 @@ Install Docker with Compose v2 and use a browser with Web Locks support. The loc
 | `MARKLETTO_HTTPS_PORT`, `MARKLETTO_TLS_DIR` | Loopback HTTPS port (default `8000`) and local directory containing `cert.pem` and `key.pem` (default `./certs`). |
 | `MARKLETTO_MEDIA_DIR` | Local upload directory for runs outside Compose. Compose uses its `media` volume at `/data/media`. |
 | `TITLE_MAX_LENGTH`, `AUTHOR_NAME_MAX_LENGTH` | Maximum title and author name lengths, default `100` and `50`; applied to both the editor fields and server validation. Existing saved articles are not truncated. |
+| `MAX_JSON_BODY_BYTES` | Maximum JSON request body accepted before parsing, default `4194304` (4 MiB). Oversized requests receive `413`. |
+| `MAX_IMAGE_UPLOAD_BYTES`, `MAX_MEDIA_STORAGE_BYTES` | Maximum incoming image size and total size of files in the local media directory, default `5242880` (5 MiB) and `536870912` (512 MiB). |
+| `MEDIA_ORPHAN_MIN_AGE_HOURS` | Minimum age of unused uploads considered by the cleanup command, default `24`. |
+
+### Media cleanup
+
+Uploaded images are not deleted automatically. To remove old uploads that are no longer referenced by any published article or saved draft (blacklist-free, with a grace period), run the cleanup command with the same `MARKLETTO_MEDIA_DIR`, database and origin configuration as the app:
+
+```sh
+python -m app.media_cleanup --dry-run
+python -m app.media_cleanup
+```
+
+`--older-than-hours N` overrides `MEDIA_ORPHAN_MIN_AGE_HOURS`. Cleanup also removes old orphan PNG files that have no database row, and leaves referenced files, recent uploads and unknown files untouched. Back up PostgreSQL and the media volume before cleanup.
 
 ## Update and back up
 
@@ -79,8 +94,10 @@ For a backup without an update, run `docker compose start app` after confirming 
 ## MVP limitations
 
 - There are no accounts, article dashboard, deletion, unpublishing, version history, or autosave. Keep the article URL and the original browser cookie to edit. Clearing the cookie, using another browser, or cookie expiry means editing access cannot be recovered.
-- Unsaved-change warnings may be suppressed by the browser. A failed network response to the first Publish does not prove that the server rolled back.
+- Unsaved-change warnings may be suppressed by the browser. The app retries a first publication with the same browser-generated key, so a lost response normally recovers instead of duplicating the article; discarding the page loses that key.
 - External HTTPS images display in articles, but link cards use the first available public Markletto upload. Cards omit the image when there is no suitable upload; there is no generated cover. The loopback instance is not reachable by external social crawlers.
+- The built-in Compose environment binds to loopback and has no request rate limiter; before exposing it publicly, add request-rate limits at a reverse proxy in addition to `MAX_JSON_BODY_BYTES`.
+- Automated repository checks use Node tests (`npm test`) and pytest. Browser smoke scenarios require an external Playwright environment and are not part of `npm test`; mocked worker checks do not replace a real WebGPU verification.
 
 ## Credits and license
 

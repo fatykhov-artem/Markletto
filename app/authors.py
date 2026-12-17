@@ -80,6 +80,18 @@ def create_author(session: Session) -> tuple[UUID, str]:
     return author.id, token
 
 
+def rotate_author_token(session: Session, author_id: UUID) -> str:
+    """Issue a new cookie token for an author after an idempotent publish retry."""
+    author = session.get(Author, author_id, with_for_update=True)
+    if author is None:
+        raise HTTPException(404, "Resource not found")
+    token = token_urlsafe(32)
+    author.token_hash = sha256(token.encode("ascii")).digest()
+    author.expires_at = datetime.now(UTC) + timedelta(seconds=COOKIE_MAX_AGE)
+    session.flush()
+    return token
+
+
 def set_author_cookie(response: Response, token: str) -> None:
     response.set_cookie(
         COOKIE_NAME,

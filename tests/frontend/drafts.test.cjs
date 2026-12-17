@@ -7,9 +7,16 @@ const vm = require("node:vm");
 const script = readFileSync(join(__dirname, "../../app/static/js/drafts.js"), "utf8");
 const origin = "https://example.test";
 const publicPath = "/articles/public-id";
-const createResponse = (path = publicPath) => ({status: 201, headers: new Headers({Location: path})});
+const createResponse = (path = publicPath, status = 201, version) => ({
+    status,
+    headers: new Headers({
+        Location: path,
+        ...(version === undefined ? {} : {ETag: `"${version}"`}),
+    }),
+});
+const jsonResponse = (status, headers = {}) => ({status, headers: new Headers(headers)});
 
-function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false}) {
+function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false, version = ""}) {
     const formListeners = new Map();
     const windowListeners = new Map();
     const location = {protocol: "https:", href: origin + (articlePath || "/"), origin};
@@ -33,9 +40,14 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
     };
     const elements = {
         "draft-editor": reader ? null : {
-            dataset: {articlePath, newArticle: String(!articlePath && !legacy)},
+            dataset: {
+                articlePath, articleVersion: version, newArticle: String(!articlePath && !legacy),
+                aiScope: articlePath ? `article:${articlePath}` : legacy ? "draft:old" : "new",
+            },
+            events: [],
             action: origin + (legacy ? "/drafts/old/publish" : "/articles"),
             addEventListener(name, callback) { formListeners.set(name, callback); },
+            dispatchEvent(event) { this.events.push(event.type); return true; },
         },
         "draft-title": fields.title,
         "author-name": fields.authorName,
@@ -59,8 +71,17 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         },
         URL,
         fetch,
+        crypto: {
+            getRandomValues(bytes) {
+                for (let index = 0; index < bytes.length; index++) bytes[index] = (index * 37 + 11) % 256;
+                return bytes;
+            },
+        },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.bubbles = !!init?.bubbles; } },
     });
     return {
+        scope: () => elements["draft-editor"]?.dataset.aiScope,
+        events: () => elements["draft-editor"]?.events ?? [],
         publish: () => formListeners.get("submit")({preventDefault() {}}),
         change: (field, value) => { fields[field].value = value; formListeners.get("input")(); },
         warning: () => {
@@ -128,7 +149,7 @@ test("first publish takes one POST, updates the current URL and clears the warni
         locks: {request: (_name, run) => run()},
         fetch: async (url, options) => {
             calls.push([url, options]);
-            return options.method === "POST" ? createResponse() : {status: 204};
+            return options.method === "POST" ? createResponse(publicPath, 201, 1) : createResponse(publicPath, 204, 2);
         },
     });
     editor.change("title", "New");
@@ -136,15 +157,41 @@ test("first publish takes one POST, updates the current URL and clears the warni
     assert.equal(calls.length, 1);
     assert.equal(calls[0][1].method, "POST");
     assert.equal(calls[0][1].headers["X-Markletto-Intent"], "author-write");
+    assert.match(calls[0][1].headers["X-Markletto-Publish-Key"], /^[0-9a-f]{64}$/);
     assert.equal(editor.href(), origin + publicPath);
     assert.equal(editor.warning(), false);
     editor.change("markdown", "# Updated");
     await editor.publish();
     assert.equal(calls[1][0], publicPath);
     assert.equal(calls[1][1].method, "PUT");
+    assert.equal(calls[1][1].headers["If-Match"], '"1"');
     assert.deepEqual(JSON.parse(calls[1][1].body), {markdown: "# Updated"});
     assert.equal(editor.href(), origin + publicPath);
     assert.equal(editor.warning(), false);
+    editor.change("markdown", "# Again");
+    await editor.publish();
+    assert.equal(calls[2][1].headers["If-Match"], '"2"');
+});
+
+test("successful first publication moves the AI history scope to the article", async () => {
+    for (const [legacy, expected] of [[false, "new"], [true, "draft:old"]]) {
+        const editor = openEditor({
+            legacy,
+            locks: {request: (_name, run) => run()},
+            fetch: async () => createResponse(),
+        });
+        assert.equal(editor.scope(), expected);
+        await editor.publish();
+        assert.equal(editor.scope(), `article:${publicPath}`);
+        assert.deepEqual(editor.events(), ["markletto-ai-scope-change"]);
+    }
+    const existing = openEditor({
+        articlePath: publicPath,
+        fetch: async () => ({status: 204}),
+    });
+    await existing.publish();
+    assert.equal(existing.scope(), `article:${publicPath}`);
+    assert.deepEqual(existing.events(), []);
 });
 
 test("on HTTP failure or network error, the editor remains dirty until success", async () => {
@@ -201,6 +248,31 @@ test("legacy publish reports a conflict rather than treating a reverted retry as
     assert.equal(editor.href(), origin + "/");
 });
 
+test("legacy publish conflict with Location recovers into a versioned PUT", async () => {
+    const calls = [];
+    let attempts = 0;
+    const editor = openEditor({legacy: true, fetch: async (_url, options) => {
+        calls.push(options);
+        if (++attempts === 1) throw Error("response lost after commit");
+        if (attempts === 2) return jsonResponse(409, {Location: publicPath, ETag: '"2"'});
+        return createResponse(publicPath, 204, 3);
+    }});
+    editor.change("title", "Newer title");
+    await editor.publish();
+    editor.change("markdown", "# Newer body");
+    await editor.publish();
+    assert.equal(editor.href(), origin + publicPath);
+    assert.equal(editor.warning(), true);
+    assert.match(editor.status(), /already published/);
+    await editor.publish();
+    assert.equal(calls[2].method, "PUT");
+    assert.equal(calls[2].headers["If-Match"], '"2"');
+    assert.deepEqual(JSON.parse(calls[2].body), {
+        title: "Newer title", author_name: "", markdown: "# Newer body",
+    });
+    assert.equal(editor.warning(), false);
+});
+
 test("edits made during publication remain dirty; the sent snapshot becomes the baseline", async () => {
     let complete;
     const result = new Promise((resolve) => { complete = resolve; });
@@ -229,6 +301,85 @@ test("republishing a change to the author leaves displayed title and Markdown ou
 
 test("reading never registers a beforeunload handler", () => {
     assert.equal(openEditor({reader: true}).warning(), false);
+});
+
+test("first publish retries reuse one idempotency key after a lost response", async () => {
+    const calls = [];
+    let attempts = 0;
+    const editor = openEditor({
+        locks: {request: (_name, run) => run()},
+        fetch: async (url, options) => {
+            calls.push([url, options]);
+            if (++attempts === 1) throw Error("response lost after commit");
+            return createResponse(publicPath, 200, 1);
+        },
+    });
+    editor.change("markdown", "First text");
+    await editor.publish();
+    assert.equal(editor.warning(), true);
+    assert.match(editor.status(), /Could not confirm publication/);
+    await editor.publish();
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(([, options]) => options.method === "POST"));
+    assert.equal(calls[0][1].headers["X-Markletto-Publish-Key"], calls[1][1].headers["X-Markletto-Publish-Key"]);
+    assert.equal(editor.href(), origin + publicPath);
+    assert.equal(editor.warning(), false);
+    assert.equal(editor.status(), "Published.");
+});
+
+test("a replay with different content updates the path and address but keeps edits dirty until PUT", async () => {
+    const calls = [];
+    let attempts = 0;
+    const editor = openEditor({
+        locks: {request: (_name, run) => run()},
+        fetch: async (url, options) => {
+            calls.push([url, options]);
+            if (++attempts <= 2) {
+                if (attempts === 1) throw Error("response lost after commit");
+                return jsonResponse(409, {Location: publicPath, ETag: '"1"'});
+            }
+            return createResponse(publicPath, 204, 2);
+        },
+    });
+    editor.change("markdown", "Published before edit");
+    await editor.publish();
+    editor.change("markdown", "Newer edit kept locally");
+    await editor.publish();
+    assert.equal(editor.href(), origin + publicPath);
+    assert.equal(editor.warning(), true);
+    assert.match(editor.status(), /already published/);
+    await editor.publish();
+    assert.equal(calls[2][1].method, "PUT");
+    assert.equal(calls[2][1].headers["If-Match"], '"1"');
+    assert.deepEqual(JSON.parse(calls[2][1].body), {
+        title: "", author_name: "", markdown: "Newer edit kept locally",
+    });
+    assert.equal(editor.warning(), false);
+});
+
+test("an article version conflict is reported, preserved and resolved with the latest version", async () => {
+    const calls = [];
+    let attempts = 0;
+    const editor = openEditor({
+        articlePath: publicPath,
+        version: "1",
+        fetch: async (_url, options) => {
+            calls.push(options);
+            if (++attempts === 1) return jsonResponse(409, {ETag: '"3"'});
+            return createResponse(publicPath, 204, 4);
+        },
+    });
+    editor.change("title", "Local title");
+    await editor.publish();
+    assert.equal(calls[0].headers["If-Match"], '"1"');
+    assert.equal(editor.warning(), true);
+    assert.equal(editor.fields.title.value, "Local title");
+    assert.match(editor.status(), /changed in another tab/);
+    await editor.publish();
+    assert.equal(calls[1].headers["If-Match"], '"3"');
+    assert.deepEqual(JSON.parse(calls[1].body), {title: "Local title"});
+    assert.equal(editor.warning(), false);
+    assert.equal(editor.status(), "Published.");
 });
 
 test("first publications serialize across tabs and fail closed without Web Locks", async () => {

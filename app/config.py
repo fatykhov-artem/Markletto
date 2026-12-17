@@ -8,6 +8,10 @@ from sqlalchemy.exc import ArgumentError
 
 TITLE_MAX_LENGTH = 100
 AUTHOR_NAME_MAX_LENGTH = 50
+MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
+MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_MEDIA_STORAGE_BYTES = 512 * 1024 * 1024
+MEDIA_ORPHAN_MIN_AGE_HOURS = 24
 
 
 class Settings(BaseSettings):
@@ -31,6 +35,18 @@ class Settings(BaseSettings):
     )
     author_name_max_length: int = Field(
         default=AUTHOR_NAME_MAX_LENGTH, ge=1, le=120, validation_alias="AUTHOR_NAME_MAX_LENGTH"
+    )
+    max_json_body_bytes: int = Field(
+        default=MAX_JSON_BODY_BYTES, ge=1024, validation_alias="MAX_JSON_BODY_BYTES"
+    )
+    max_image_upload_bytes: int = Field(
+        default=MAX_IMAGE_UPLOAD_BYTES, ge=1, validation_alias="MAX_IMAGE_UPLOAD_BYTES"
+    )
+    max_media_storage_bytes: int = Field(
+        default=MAX_MEDIA_STORAGE_BYTES, ge=1, validation_alias="MAX_MEDIA_STORAGE_BYTES"
+    )
+    media_orphan_min_age_hours: int = Field(
+        default=MEDIA_ORPHAN_MIN_AGE_HOURS, ge=1, validation_alias="MEDIA_ORPHAN_MIN_AGE_HOURS"
     )
 
     @field_validator("public_origin")

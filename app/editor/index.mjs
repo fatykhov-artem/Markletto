@@ -95,16 +95,13 @@ if (mount) {
             // ProseMirror owns block DOM; a raw class mutation would be reparsed.
             movingIndex = index;
             view.updateState(view.state);
-        }, uploads.openSelected, (at, rect) => openAIGenerate(at, rect));
+        }, uploads.openSelected, at => openAIGenerate(at));
         const toolbar = shell.querySelector("#editor-format-toolbar");
         updateFormatting = mountFormatting(view, toolbar, promptPanel);
         if (promptPanel) {
             const ai = mountSelectionEdit(view, toolbar, promptPanel, localAI);
             updateAIEdit = ai.update;
             openAIGenerate = ai.openGenerate;
-            const positionPrompt = () => updateAIEdit();
-            window.addEventListener("scroll", positionPrompt, {passive: true});
-            window.addEventListener("resize", positionPrompt);
         }
         updateControls();
         value.value = toMarkdown(doc);

@@ -1,3 +1,15 @@
+FROM node:22.12.0-bookworm-slim AS frontend
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY scripts/build-editor.mjs ./scripts/build-editor.mjs
+COPY app/editor ./app/editor
+COPY app/styles ./app/styles
+COPY app/templates ./app/templates
+RUN mkdir -p app/static/css \
+    && npm run build:editor \
+    && npm run build:css
+
 FROM python:3.12.16-slim-bookworm AS dependencies
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 WORKDIR /app
@@ -18,6 +30,9 @@ RUN groupadd --gid 10001 markletto \
 COPY --from=dependencies /app/.venv .venv
 COPY LICENSE alembic.ini ./
 COPY app app
+COPY --from=frontend /app/app/static/editor ./app/static/editor
+COPY --from=frontend /app/app/editor_runtime ./app/editor_runtime
+COPY --from=frontend /app/app/static/css/tailwind.css ./app/static/css/tailwind.css
 COPY migrations migrations
 USER 10001:10001
 EXPOSE 8000

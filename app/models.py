@@ -2,8 +2,8 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    CheckConstraint, Column, DateTime, ForeignKey, Index, LargeBinary, String, Table, Text, Uuid,
-    UniqueConstraint, func,
+    Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Table, Text,
+    Uuid, UniqueConstraint, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -33,6 +33,7 @@ class Article(Base):
         ),
         Index("ix_articles_author_updated", "author_id", "updated_at"),
         UniqueConstraint("public_id", name="uq_articles_public_id"),
+        UniqueConstraint("publish_key_hash", name="uq_articles_publish_key_hash"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -41,6 +42,11 @@ class Article(Base):
     author_name: Mapped[str] = mapped_column(String(120), nullable=False)
     markdown: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(16), server_default="draft", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1, nullable=False)
+    publish_key_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32))
+    publish_author_created: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", default=False, nullable=False
+    )
     public_id: Mapped[UUID | None]
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -52,6 +58,7 @@ class MediaImage(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     author_id: Mapped[UUID] = mapped_column(ForeignKey("authors.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 article_images = Table(

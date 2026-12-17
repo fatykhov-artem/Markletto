@@ -1,6 +1,8 @@
+import asyncio
 import json
 import re
 from datetime import datetime
+from hashlib import sha256
 from uuid import UUID
 
 import pytest
@@ -92,13 +94,16 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
         assert '<textarea id="prompt" rows="1" aria-label="AI prompt"' in editor.text
         assert "A &lt;Writer&gt;" in editor.text
 
+        assert created.headers["etag"] == '"1"'
         changes = {"title": "Changed title", "author_name": "New byline", "markdown": "# Updated\n"}
         assert (await owner.put(public, json=dict(changes, title="x" * 101), headers=WRITE_HEADERS)).status_code == 422
         assert (await owner.put(public, json=dict(changes, author_name="x" * 51), headers=WRITE_HEADERS)).status_code == 422
         assert (await owner.put(public, json=changes)).status_code == 403
         assert "<h1>First</h1>" in (await reader.get(public)).text
-        updated = await owner.put(public, json=changes, headers=WRITE_HEADERS)
-        assert updated.status_code == 204
+        updated = await owner.put(
+            public, json=changes, headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]}
+        )
+        assert updated.status_code == 204 and updated.headers["etag"] == '"2"'
         visible = await reader.get(public)
         assert "<h1>Updated</h1>" in visible.text and "New byline" in visible.text
         assert "Changed title" in visible.text and f'<time datetime="{date}"' in visible.text
@@ -147,7 +152,10 @@ async def test_article_limits_follow_settings_and_preserve_legacy_values(apps, m
                 text("SELECT title, author_name FROM articles WHERE public_id = :id"), {"id": public_id}
             ).one()
         assert len(row.title) > 120 and len(row.author_name) > 60
-        assert (await owner.put(path, json={"markdown": "updated"}, headers=WRITE_HEADERS)).status_code == 204
+        assert (await owner.put(
+            path, json={"markdown": "updated"},
+            headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]},
+        )).status_code == 204
         with app.state.engine.connect() as conn:
             row = conn.execute(
                 text("SELECT title, author_name FROM articles WHERE public_id = :id"), {"id": public_id}
@@ -183,7 +191,10 @@ async def test_republish_changes_only_fields_submitted_by_the_editor(apps):
         path = created.headers["location"]
         public_id = UUID(path.rsplit("/", 1)[-1])
 
-        assert (await owner.put(path, json={"title": "New title"}, headers=WRITE_HEADERS)).status_code == 204
+        updated = await owner.put(
+            path, json={"title": "New title"}, headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]}
+        )
+        assert updated.status_code == 204 and updated.headers["etag"] == '"2"'
         with app.state.engine.connect() as conn:
             row = conn.execute(
                 text("SELECT title, author_name, markdown FROM articles WHERE public_id = :id"),
@@ -191,10 +202,151 @@ async def test_republish_changes_only_fields_submitted_by_the_editor(apps):
             ).one()
         assert (row.title, row.author_name, row.markdown) == ("New title", byline, source)
 
-        assert (await owner.put(path, json={"markdown": ""}, headers=WRITE_HEADERS)).status_code == 204
+        updated = await owner.put(
+            path, json={"markdown": ""}, headers={**WRITE_HEADERS, "If-Match": updated.headers["etag"]}
+        )
+        assert updated.status_code == 204 and updated.headers["etag"] == '"3"'
         with app.state.engine.connect() as conn:
             row = conn.execute(
                 text("SELECT author_name, markdown FROM articles WHERE public_id = :id"),
                 {"id": public_id},
             ).one()
         assert (row.author_name, row.markdown) == (byline, "")
+
+
+async def test_first_publish_key_makes_retries_idempotent_and_recovers_a_lost_cookie(apps):
+    from secrets import token_hex
+
+    app = apps()
+    key = token_hex(32)
+    headers = {**WRITE_HEADERS, "X-Markletto-Publish-Key": key}
+    key_hash = sha256(key.encode("ascii")).digest()
+    data = {"title": "Retry article", "author_name": "Writer", "markdown": "# Once"}
+    async with (
+        LifespanManager(app) as manager,
+        browser(manager) as owner,
+        browser(manager) as fresh,
+        browser(manager) as stranger,
+    ):
+        created = await owner.post("/articles", json=data, headers=headers)
+        assert created.status_code == 201 and created.headers["etag"] == '"1"'
+        location = created.headers["location"]
+        original_token = owner.cookies[COOKIE]
+        with app.state.engine.connect() as conn:
+            assert conn.scalar(
+                text("SELECT count(*) FROM articles WHERE publish_key_hash = :hash"), {"hash": key_hash}
+            ) == 1
+
+        replay = await owner.post("/articles", json=data, headers=headers)
+        assert replay.status_code == 200 and replay.headers["location"] == location
+        assert replay.headers["etag"] == '"1"' and "set-cookie" not in replay.headers
+        with app.state.engine.connect() as conn:
+            assert conn.scalar(
+                text("SELECT count(*) FROM articles WHERE publish_key_hash = :hash"), {"hash": key_hash}
+            ) == 1
+
+        changed = await owner.post("/articles", json={**data, "markdown": "# Newer"}, headers=headers)
+        assert changed.status_code == 409 and changed.headers["location"] == location
+        assert changed.headers["etag"] == '"1"'
+        with app.state.engine.connect() as conn:
+            assert conn.scalar(
+                text("SELECT count(*) FROM articles WHERE publish_key_hash = :hash"), {"hash": key_hash}
+            ) == 1
+            assert conn.scalar(text("SELECT markdown FROM articles WHERE public_id = :id"),
+                               {"id": UUID(location.rsplit("/", 1)[-1])}) == "# Once"
+
+        # The first response with the new author's cookie was lost. Replaying
+        # the high-entropy key safely rotates and returns that author cookie.
+        recovered = await fresh.post("/articles", json=data, headers=headers)
+        assert recovered.status_code == 200 and recovered.headers["location"] == location
+        assert fresh.cookies[COOKIE] and fresh.cookies[COOKIE] != original_token
+        assert (await fresh.get(location)).status_code == 200
+        assert 'id="draft-title"' in (await fresh.get(location)).text
+        assert 'id="draft-title"' not in (await owner.get(location)).text
+        updated = await fresh.put(
+            location, json={"markdown": "# Edited"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
+        )
+        assert updated.status_code == 204
+
+        # A key for an already-established author does not grant its cookie to
+        # a client that merely knows the key.
+        assert (await stranger.post("/author", headers=WRITE_HEADERS)).status_code == 204
+        established_key = token_hex(32)
+        established = await stranger.post(
+            "/articles", json={**data, "markdown": "# Established"},
+            headers={**WRITE_HEADERS, "X-Markletto-Publish-Key": established_key},
+        )
+        assert established.status_code == 201
+        fresh.cookies.clear()
+        no_cookie_replay = await fresh.post(
+            "/articles", json={**data, "markdown": "# Established"},
+            headers={**WRITE_HEADERS, "X-Markletto-Publish-Key": established_key},
+        )
+        assert no_cookie_replay.status_code == 200
+        assert "set-cookie" not in no_cookie_replay.headers
+
+
+async def test_concurrent_first_publish_with_same_key_is_idempotent(apps):
+    from secrets import token_hex
+
+    app = apps()
+    key = token_hex(32)
+    headers = {**WRITE_HEADERS, "X-Markletto-Publish-Key": key}
+    key_hash = sha256(key.encode("ascii")).digest()
+    data = {"title": "Concurrent retry", "author_name": "Writer", "markdown": "# Race"}
+    async with (
+        LifespanManager(app) as manager,
+        browser(manager) as first,
+        browser(manager) as second,
+    ):
+        answers = await asyncio.gather(
+            first.post("/articles", json=data, headers=headers),
+            second.post("/articles", json=data, headers=headers),
+        )
+        assert sorted(response.status_code for response in answers) == [200, 201]
+        locations = {response.headers["location"] for response in answers}
+        assert len(locations) == 1
+        with app.state.engine.connect() as conn:
+            assert conn.scalar(
+                text("SELECT count(*) FROM articles WHERE publish_key_hash = :hash"), {"hash": key_hash}
+            ) == 1
+
+
+async def test_republish_version_conflict_preserves_other_tab_changes(apps):
+    app = apps()
+    async with LifespanManager(app) as manager, browser(manager) as owner:
+        created = await owner.post(
+            "/articles", headers=WRITE_HEADERS,
+            json={"title": "Original", "author_name": "Author", "markdown": "Body"},
+        )
+        assert created.status_code == 201
+        path = created.headers["location"]
+        token = owner.cookies[COOKIE]
+        async with browser(manager, cookies={COOKIE: token}) as second:
+            first_update = await owner.put(
+                path, json={"title": "First tab"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
+            )
+            assert first_update.status_code == 204 and first_update.headers["etag"] == '"2"'
+            missing = await second.put(path, json={"author_name": "No version"}, headers=WRITE_HEADERS)
+            assert missing.status_code == 428
+            conflict = await second.put(
+                path, json={"author_name": "Second tab"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
+            )
+            assert conflict.status_code == 409 and conflict.headers["etag"] == '"2"'
+            with app.state.engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT title, author_name FROM articles WHERE public_id = :id"),
+                    {"id": UUID(path.rsplit("/", 1)[-1])},
+                ).one()
+            assert (row.title, row.author_name) == ("First tab", "Author")
+            retried = await second.put(
+                path, json={"author_name": "Second tab"},
+                headers={**WRITE_HEADERS, "If-Match": conflict.headers["etag"]},
+            )
+            assert retried.status_code == 204 and retried.headers["etag"] == '"3"'
+            with app.state.engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT title, author_name FROM articles WHERE public_id = :id"),
+                    {"id": UUID(path.rsplit("/", 1)[-1])},
+                ).one()
+            assert (row.title, row.author_name) == ("First tab", "Second tab")

@@ -18,7 +18,8 @@ async function setup(overrides = {}) {
             progress({phase: "initializing"});
         },
         async unload() { calls.push("unload"); },
-        async generate(messages) { calls.push("generate"); return messages[0].content; },
+        async operation(operation) { calls.push("operation"); return operation.instruction; },
+        async budget() { calls.push("budget"); return {limit: 10}; },
         close() { calls.push("close"); },
         ...overrides.runtime,
     };
@@ -46,7 +47,7 @@ test("saved selection does not start a worker, load a model, or enable generatio
     assert.equal(service.state.selected, "large");
     assert.equal(service.state.phase, "idle");
     assert.equal(service.state.ready, false);
-    await assert.rejects(service.generate([{role: "user", content: "local"}]), /not ready/i);
+    await assert.rejects(service.generateOperation({mode: "generate", instruction: "local"}), /not ready/i);
     assert.deepEqual(await service.cachedModels(), ["large"]);
     assert.deepEqual(calls, []);
     assert.equal(storage.value, "large");
@@ -84,9 +85,9 @@ test("Save reports real progress; switching unloads the previous model before lo
         ["idle", null], ["initializing", null], ["downloading", 0.24], ["initializing", null], ["ready", null],
     ]);
     assert.equal(service.state.ready, true);
-    assert.equal(await service.generate([{role: "user", content: "local"}]), "local");
+    assert.equal(await service.generateOperation({mode: "generate", instruction: "local"}), "local");
     await service.save("large");
-    assert.deepEqual(calls, ["worker", "load small", "generate", "unload", "load large"]);
+    assert.deepEqual(calls, ["worker", "load small", "operation", "unload", "load large"]);
     assert.equal(storage.value, "large");
     assert.deepEqual(await service.cachedModels(), ["large"]);
     assert.equal(service.state.active, "large");
@@ -166,6 +167,60 @@ test("ready becomes unavailable after a worker crash or GPU loss and Save can re
     assert.equal(service.state.ready, true);
 });
 
+test("cache status exposes complete and partial local models without hiding existing cachedModels", async () => {
+    const {service} = await setup({
+        options: () => ({
+            readCacheStatus: async () => ({complete: ["large"], local: ["large", "small"]}),
+        }),
+    });
+    assert.deepEqual(await service.cacheStatus(), {complete: ["large"], local: ["large", "small"], unknown: []});
+    assert.deepEqual(await service.cachedModels(), ["large"]);
+    const {service: fallback} = await setup();
+    assert.deepEqual(await fallback.cacheStatus(), {complete: ["large"], local: ["large"], unknown: []});
+});
+
+test("deleting a cached model unloads it only when active and uses the WebLLM delete API through the runtime", async () => {
+    const {service, calls} = await setup({
+        runtime: {async deleteModel(id) { calls.push(`delete ${id}`); return true; }},
+    });
+    assert.equal(await service.deleteModel("unknown"), false);
+    assert.equal(await service.deleteModel("small"), true);
+    assert.deepEqual(calls, ["worker", "delete small", "close"]);
+    calls.length = 0;
+
+    await service.save("small");
+    calls.length = 0;
+    assert.equal(await service.deleteModel("small"), true);
+    assert.deepEqual(calls, ["unload", "delete small"]);
+    assert.equal(service.state.ready, false);
+    assert.equal(service.state.active, null);
+    assert.equal(service.state.phase, "idle");
+
+    calls.length = 0;
+    await service.save("small");
+    calls.length = 0;
+    assert.equal(await service.deleteModel("large"), true);
+    assert.deepEqual(calls, ["delete large"]);
+    assert.equal(service.state.ready, true);
+    assert.equal(service.state.active, "small");
+});
+
+test("deleting a model fails safely while busy or when the runtime cannot delete", async () => {
+    let release;
+    const {service, calls} = await setup({
+        runtime: {
+            operation: () => new Promise(resolve => { release = resolve; }),
+            async deleteModel() { return false; },
+        },
+    });
+    await service.save("small");
+    const pending = service.generateOperation({mode: "generate", instruction: "x"});
+    assert.equal(await service.deleteModel("small"), false);
+    release("done");
+    await pending;
+    assert.equal(await service.deleteModel("small"), false);
+});
+
 test("cancelling an active operation interrupts the worker and keeps the model ready", async () => {
     let rejectOperation;
     let interrupts = 0;
@@ -194,6 +249,60 @@ test("cancelling an active operation interrupts the worker and keeps the model r
     assert.equal(service.state.phase, "ready");
     assert.equal(await service.cancel(), false);
     assert.deepEqual(calls, ["worker", "load small", "interrupt"]);
+});
+
+test("a worker timeout invalidates readiness and a repeated Save creates a fresh worker", async () => {
+    const [{createModelService}, {connectWorker}] = await Promise.all([
+        import("../../app/editor/ai/model-service.mjs"), import("../../app/editor/ai/worker-client.mjs"),
+    ]);
+    const workers = [];
+    class Worker extends EventTarget {
+        constructor(ignoreBudget) {
+            super();
+            this.ignoreBudget = ignoreBudget;
+        }
+        postMessage({id, type}) {
+            if (type === "budget" && this.ignoreBudget) return;
+            queueMicrotask(() => this.dispatchEvent(new MessageEvent("message",
+                {data: {id, type: "result", value: type === "budget" ? {limit: 10} : undefined}})));
+        }
+        terminate() { this.terminated = true; }
+    }
+    let created = 0;
+    const service = createModelService({
+        models, checkCompatibility: async () => {},
+        createRuntime(onFatal) {
+            const worker = new Worker(created === 0);
+            workers.push(worker);
+            created++;
+            return connectWorker(worker, onFatal, 25);
+        },
+    });
+    await service.save("small");
+    assert.equal(service.state.ready, true);
+    await assert.rejects(service.budget({mode: "generate", instruction: "x"}), /timed out/i);
+    assert.equal(service.state.ready, false);
+    assert.equal(service.state.phase, "error");
+    assert.equal(workers[0].terminated, true);
+    assert.equal(await service.save("small"), true);
+    assert.equal(workers.length, 2);
+    assert.equal(service.state.ready, true);
+    assert.deepEqual(await service.budget({mode: "generate", instruction: "x"}), {limit: 10});
+});
+
+test("connectWorker timeout is fatal and rejects pending requests", async () => {
+    const [{connectWorker}] = await Promise.all([import("../../app/editor/ai/worker-client.mjs")]);
+    let fatal = null;
+    class Worker extends EventTarget {
+        postMessage() {}
+        terminate() { this.terminated = true; }
+    }
+    const worker = new Worker();
+    const runtime = connectWorker(worker, error => { fatal = error; }, 15);
+    await assert.rejects(runtime.budget({}), /timed out/i);
+    assert.ok(fatal);
+    assert.equal(worker.terminated, true);
+    await assert.rejects(runtime.operation({}), /timed out/i);
 });
 
 test("connectWorker sends interrupt requests and resolves their reply", async () => {

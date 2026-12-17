@@ -1,8 +1,18 @@
 export const MOBILE_QUERY = "(max-width: 768px)";
+// The AI sheet also covers landscape phones whose width exceeds 768px.
+export const SHEET_QUERY = "(max-width: 768px), (max-width: 1024px) and (max-height: 480px) and (orientation: landscape)";
 
 export function isMobileView(win) {
     try {
         return !!win?.matchMedia?.(MOBILE_QUERY).matches;
+    } catch {
+        return false;
+    }
+}
+
+export function isSheetView(win) {
+    try {
+        return !!win?.matchMedia?.(SHEET_QUERY).matches;
     } catch {
         return false;
     }
@@ -71,7 +81,7 @@ export function mountMobileViewport(page) {
         if (!host) return;
         const barRect = host.getBoundingClientRect();
         let top = barRect.top;
-        for (const element of host.querySelectorAll(".editor-publish-status, #editor-ai-status")) {
+        for (const element of host.querySelectorAll(".editor-publish-status")) {
             const rect = visibleRect(element);
             if (rect && rect.top < top) top = rect.top;
         }
@@ -138,7 +148,6 @@ export function keepCaretVisible(page, view) {
     const overlays = [
         page.querySelector(".editor-top-controls"),
         page.getElementById("editor-format-toolbar"),
-        page.getElementById("editor-ai-status"),
         page.getElementById("editor-status"),
     ];
     for (const element of overlays) {

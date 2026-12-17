@@ -5,7 +5,8 @@ import {markdownPreservesDocument, parseMarkdown, serializeMarkdown} from "../ma
 import {dispatchBlockChange} from "../blocks.mjs";
 import {mountPromptPanel} from "./prompt-panel.mjs";
 import {contextMessages} from "./context.mjs";
-import {isMobileView} from "../mobile.mjs";
+import {createHistoryStore, ephemeralScope, historyScope, isEphemeralScope, migrateHistory} from "./history.mjs";
+import {isSheetView} from "../mobile.mjs";
 
 const resultKey = new PluginKey("ai-edit-result");
 
@@ -232,25 +233,119 @@ export function rewriteSelection(state, target, output) {
     return null;
 }
 
+export function contextMessage({ready, hasTarget, budget, message}) {
+    if (!ready && hasTarget) return "Load a local model to continue.";
+    return contextMessages[budget?.issue] ?? message;
+}
+
+function insertionPoint(doc, position) {
+    const $position = doc.resolve(position);
+    let at = $position.depth > 0 ? $position.after(1) : position;
+    at = Math.max(0, Math.min(at, doc.content.size));
+    if (doc.resolve(at).depth !== 0) at = doc.content.size;
+    return at;
+}
+
+// Keep the next request anchored to the applied result: inline replacements
+// stay editable as a selection, block replacements and generated blocks become
+// the next insertion point after the result.
+export function resultTarget(doc, from, end) {
+    if (Number.isInteger(from) && Number.isInteger(end) && end > from &&
+        from >= 0 && end <= doc.content.size) {
+        try {
+            const $from = doc.resolve(from), $to = doc.resolve(end);
+            if ($from.parent.inlineContent && $to.parent.inlineContent) {
+                const selection = TextSelection.create(doc, from, end);
+                const next = selectionTarget({doc, selection});
+                if (next) return {...next, mode: "edit"};
+            }
+        } catch { /* Block-level ranges become a generation anchor below. */ }
+    }
+    const position = Number.isInteger(end) ? Math.max(0, Math.min(end, doc.content.size)) : doc.content.size;
+    return {mode: "generate", at: insertionPoint(doc, position), doc};
+}
+
+function invalidTargetMessage(mode) {
+    return mode === "edit" ? "The selected text changed. Close this panel and select it again." :
+        "The insertion point changed. Close this panel and choose a block again.";
+}
+
 export function mountSelectionEdit(view, toolbar, panel, service) {
     const page = toolbar.ownerDocument;
     const win = page.defaultView;
     const button = toolbar.querySelector("[data-ai-edit]");
     const generate = page.querySelector("[data-ai-generate]");
-    let target = null, pending = null, running = false, message = "", messageError = false, session = 0;
+    const form = page.getElementById("draft-editor");
+    const titleField = page.getElementById("draft-title");
+    let storage;
+    try { storage = win?.localStorage; } catch { /* Storage restrictions must not affect the editor. */ }
+    const initialScope = historyScope(form);
+    let persistentHistory = !isEphemeralScope(initialScope);
+    let scope = persistentHistory ? initialScope : ephemeralScope("new");
+    let store = createHistoryStore(storage, scope, {persistent: persistentHistory});
+    let historyMessages = store.load();
+    let target = null, pending = null, running = false, stopping = false, message = "", messageError = false;
+    let generation = 0, activeGeneration = 0;
     let budget = null, budgetVersion = 0, timer, measuring = false;
     const prompt = mountPromptPanel(panel, {
-        service, onSubmit: submit, onClose: close, onInput: measure,
-        onClear: clearContext, onRemoveContext: clearContext,
+        service, onSubmit: submit, onStop: stop, onClose: close, onInput: measure,
+        onClear: clearHistory, onRemoveContext: removeContext,
     });
+    prompt.setHistory(historyMessages);
 
-    function showPrompt(nextTarget, anchor) {
+    function syncScope() {
+        const rawScope = historyScope(form);
+        if (isEphemeralScope(rawScope)) {
+            if (!persistentHistory) return;
+            persistentHistory = false;
+            scope = ephemeralScope("new");
+            store = createHistoryStore(storage, scope, {persistent: false});
+            historyMessages = store.load();
+            prompt.setHistory(historyMessages);
+            return;
+        }
+        if (persistentHistory && rawScope === scope) return;
+        historyMessages = migrateHistory(storage, scope, rawScope, historyMessages);
+        scope = rawScope;
+        persistentHistory = true;
+        store = createHistoryStore(storage, scope, {persistent: true});
+        prompt.setHistory(historyMessages);
+    }
+
+    function insertGenerateTarget() {
+        if (target?.mode !== "edit") return;
+        target = {mode: "generate", at: insertionPoint(target.doc, target.from), doc: target.doc};
+        pending = null;
+        button.setAttribute("aria-expanded", "false");
+    }
+
+    function removeContext() {
+        if (running) return;
+        insertGenerateTarget();
+        message = "";
+        messageError = false;
+        measure();
+        update();
+    }
+
+    function clearHistory() {
+        historyMessages = store.clear();
+        prompt.setHistory(historyMessages);
+        insertGenerateTarget();
+        const cleared = store.lastSaved;
+        message = cleared ? "" : "Could not clear the saved conversation in this browser.";
+        messageError = !cleared;
+        measure();
+        update();
+    }
+
+    function showPrompt(nextTarget) {
         target = nextTarget;
         pending = null;
         message = "";
         messageError = false;
         button.setAttribute("aria-expanded", nextTarget.mode === "edit" ? "true" : "false");
-        prompt.open(anchor, nextTarget.mode, nextTarget.mode === "edit" ? nextTarget.text : "");
+        prompt.open(nextTarget.mode, nextTarget.mode === "edit" ? nextTarget.text : "");
         measure();
     }
 
@@ -261,11 +356,7 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
             return selection;
         }
         const {doc, selection: current} = view.state;
-        const $from = current.$from;
-        let at = $from.depth > 0 ? $from.after(1) : current.from;
-        at = Math.max(0, Math.min(at, doc.content.size));
-        if (doc.resolve(at).depth !== 0) at = doc.content.size;
-        return {mode: "generate", at, doc};
+        return {mode: "generate", at: insertionPoint(doc, current.from), doc};
     }
 
     function openGeneralPanel() {
@@ -280,45 +371,50 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         budget = null;
         measuring = false;
         button.setAttribute("aria-expanded", target.mode === "edit" ? "true" : "false");
-        prompt.open(null, target.mode, target.mode === "edit" ? target.text : "");
+        prompt.open(target.mode, target.mode === "edit" ? target.text : "");
         measure();
         update();
     }
 
-    function clearContext() {
-        target = null;
-        message = "Select text or choose Generate with AI to start again.";
-        messageError = false;
-        button.setAttribute("aria-expanded", "false");
-        measure();
-        update();
-    }
-
-    function requestAction(nextTarget, anchor) {
+    function requestAction(nextTarget) {
         if (!nextTarget || running) return;
         if (service.state.ready) {
             pending = null;
-            showPrompt(nextTarget, anchor);
+            showPrompt(nextTarget);
             return;
         }
-        pending = {target: nextTarget, anchor};
+        pending = {target: nextTarget};
         target = null;
         message = "";
         messageError = false;
-        prompt.open(anchor, nextTarget.mode, nextTarget.mode === "edit" ? nextTarget.text : "");
+        prompt.open(nextTarget.mode, nextTarget.mode === "edit" ? nextTarget.text : "");
         update();
     }
 
     function operation(instruction) {
-        return target.mode === "generate" ? {mode: "generate", instruction} :
-            {mode: "edit", instruction, selection: target.text};
+        syncScope();
+        const history = historyMessages.map(({role, text}) => ({role, text}));
+        const title = titleField?.value?.trim() || "";
+        return target.mode === "generate" ? {mode: "generate", instruction, history, title} :
+            {mode: "edit", instruction, selection: target.text, history, title};
+    }
+
+    function recordExchange(instruction, output, editing, inserted, contextText = target?.text) {
+        const user = {role: "user", text: instruction.trim() || instruction};
+        if (editing && contextText) user.context = contextText;
+        historyMessages = store.append([
+            user,
+            {role: "assistant", text: String(output ?? ""), inserted},
+        ]);
+        prompt.setHistory(historyMessages);
+        return store.lastSaved;
     }
 
     function measure(instruction = prompt.value) {
         const version = ++budgetVersion;
         win.clearTimeout(timer);
-        budget = null;
         measuring = !!target && service.state.ready && !running;
+        if (!measuring) budget = null;
         if (measuring) {
             const input = operation(instruction);
             timer = win.setTimeout(async () => {
@@ -328,6 +424,7 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
                     if (version === budgetVersion) budget = result;
                 } catch {
                     if (version === budgetVersion && service.state.ready) {
+                        budget = null;
                         message = "Could not calculate the model’s context budget. Try again.";
                         messageError = true;
                     }
@@ -340,29 +437,24 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
     }
 
     function update() {
-        const selection = view.state.selection;
         button.disabled = running || !selectionTarget(view.state);
         if (generate) generate.disabled = running;
         const ready = service.state.ready;
         const canSubmit = ready && !running && !measuring &&
             !!target && !!budget && !budget.issue;
         const messageText = running ? "" :
-            (!ready && target ? "Load a local model to continue." :
-                contextMessages[budget?.issue] ?? (message || (measuring ? "Calculating context…" : "")));
+            contextMessage({ready, hasTarget: !!target, budget, message});
         prompt.render({
             ready, canSubmit, running, budget,
             message: messageText,
             error: messageError || !!budget?.issue,
         });
-        if (!toolbar.hidden && target && selection.from === target.from && selection.to === target.to) {
-            prompt.move(button.getBoundingClientRect());
-        }
     }
 
     function close(forceRestore = false) {
-        const restore = forceRestore === true || panel.contains(page.activeElement) || isMobileView(win);
+        const restore = forceRestore === true || panel.contains(page.activeElement) || isSheetView(win);
         const cancel = running;
-        ++session;
+        ++generation;
         target = null;
         pending = null;
         message = "";
@@ -374,45 +466,93 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         measure();
     }
 
+    function stop() {
+        if (!running || stopping) return;
+        const request = activeGeneration;
+        stopping = true;
+        let result;
+        try { result = service.cancel?.(); } catch { result = false; }
+        const release = () => {
+            if (activeGeneration === request && running) {
+                stopping = false;
+                update();
+            }
+        };
+        if (result && typeof result.then === "function") {
+            result.then(ok => { if (!ok) release(); }, release);
+        } else if (!result) release();
+    }
+
     async function submit(instruction) {
         if (running || !target || !service.state.ready || !budget || budget.issue || measuring) return;
-        const request = session;
+        const request = ++generation;
+        activeGeneration = request;
         running = true;
+        stopping = false;
         message = "";
         messageError = false;
+        const requestMode = target.mode;
+        const requestContext = requestMode === "edit" ? target.text : null;
+        const input = operation(instruction);
+        prompt.setValue("");
         update();
         try {
-            const output = await service.generateOperation(operation(instruction));
-            if (request !== session || !target) return;
-            const editing = target.mode === "edit";
-            const tr = editing ? rewriteSelection(view.state, target, output) :
-                insertGenerated(view.state, target.at, output);
+            const output = await service.generateOperation(input);
+            if (request !== generation || stopping) return;
+            const editing = requestMode === "edit";
+            const current = target;
+            if (!current || current.mode !== requestMode || current.doc !== view.state.doc) {
+                recordExchange(instruction, output, editing, false, requestContext);
+                message = invalidTargetMessage(requestMode);
+                messageError = true;
+                return;
+            }
+            const tr = editing ? rewriteSelection(view.state, current, output) :
+                insertGenerated(view.state, current.at, output);
             if (!tr) {
+                recordExchange(instruction, output, editing, false, requestContext);
                 message = "The response does not fit here. Change the prompt and try again.";
                 messageError = true;
                 return;
             }
-            let from = target.from, end = target.to;
-            tr.mapping.maps[0]?.forEach((_oldStart, _oldEnd, start, stop) => { from = start; end = stop; });
+            const historySaved = recordExchange(instruction, output, editing, true, requestContext);
+            let from = editing ? current.from : current.at;
+            let end = editing ? current.to : current.at;
+            tr.mapping.maps[0]?.forEach((_oldStart, _oldEnd, start, stopPos) => { from = start; end = stopPos; });
             const {selection} = view.state;
-            const panelFocused = panel.contains(page.activeElement) || isMobileView(win);
-            if (panelFocused && (!editing || (selection.from === target.from && selection.to === target.to))) {
+            const panelFocused = panel.contains(page.activeElement) || isSheetView(win);
+            if (panelFocused && (!editing || (selection.from === current.from && selection.to === current.to))) {
                 tr.setSelection(Selection.near(tr.doc.resolve(end), -1));
             }
             if (end > from) tr.setMeta(resultKey, {from, to: end});
-            running = false;
-            close();
             dispatchBlockChange(view, tr);
+            if (request !== generation) return;
+            target = resultTarget(view.state.doc, from, end);
+            message = historySaved ? "" : "This conversation could not be saved in this browser.";
+            messageError = false;
+            prompt.setContext(target.mode === "edit" ? target.text : "");
+            button.setAttribute("aria-expanded", target.mode === "edit" ? "true" : "false");
         } catch (error) {
-            if (request === session && target) {
-                message = contextMessages[error?.code] ??
-                    (service.state.ready ? "Generation failed. Try again." :
-                        "Generation failed. Reload the model, then try again.");
-                messageError = true;
+            if (request === generation) {
+                if (error?.code === "cancelled") {
+                    message = contextMessages.cancelled;
+                    messageError = false;
+                } else {
+                    message = contextMessages[error?.code] ??
+                        (service.state.ready ? "Generation failed. Try again." :
+                            "Generation failed. Reload the model, then try again.");
+                    messageError = true;
+                }
+                if (!prompt.value.trim() && instruction) prompt.setValue(instruction);
             }
         } finally {
-            running = false;
-            update();
+            if (activeGeneration === request) {
+                activeGeneration = 0;
+                running = false;
+                stopping = false;
+                if (request === generation || (!panel.hidden && target)) measure();
+                update();
+            }
         }
     }
 
@@ -425,7 +565,7 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         const next = selectionTarget(view.state);
         if (!next) return;
         next.mode = "edit";
-        requestAction(next, button.getBoundingClientRect());
+        requestAction(next);
     });
     page.addEventListener("keydown", event => {
         if (event.key !== "Escape" || panel.hidden || event.defaultPrevented ||
@@ -447,7 +587,7 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
             if (state.ready && pending && !running) {
                 const action = pending;
                 pending = null;
-                showPrompt(action.target, action.anchor);
+                showPrompt(action.target);
                 return;
             }
             measure();
@@ -462,7 +602,7 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
                 nextTarget = at.deleted || tr.doc.resolve(at.pos).depth ? null :
                     {...nextTarget, at: at.pos, doc: tr.doc};
             }
-            pending = nextTarget ? {...pending, target: nextTarget} : null;
+            pending = nextTarget ? {target: nextTarget} : null;
         }
         if (target && tr?.docChanged) {
             const editing = target.mode === "edit";
@@ -472,21 +612,29 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
                 target = at.deleted || tr.doc.resolve(at.pos).depth ? null : {...target, at: at.pos, doc: tr.doc};
             }
             if (!target) {
-                message = editing ? "The selected text changed. Close this panel and select it again." :
-                    "The insertion point changed. Close this panel and choose a block again.";
+                message = invalidTargetMessage(editing ? "edit" : "generate");
+                messageError = true;
                 measure();
             }
         }
         update();
     };
     if (service) service.openPanel = openGeneralPanel;
+    form?.addEventListener?.("markletto-ai-scope-change", syncScope);
+    win?.addEventListener?.("popstate", syncScope);
+    win?.addEventListener?.("storage", event => {
+        if (!persistentHistory || !store.key) return;
+        if (event?.key !== null && event?.key !== store.key) return;
+        historyMessages = store.load();
+        prompt.setHistory(historyMessages);
+    });
     return {
         update: onTransaction,
         openPanel: openGeneralPanel,
-        openGenerate(at, rect) {
+        openGenerate(at) {
             if (running) return;
             if (!panel.hidden) close();
-            requestAction({mode: "generate", at, doc: view.state.doc}, rect);
+            requestAction({mode: "generate", at, doc: view.state.doc});
         },
     };
 }

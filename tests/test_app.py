@@ -1,5 +1,6 @@
 import re
 import socket
+from pathlib import Path
 
 import httpx
 import pytest
@@ -25,6 +26,19 @@ async def client(monkeypatch, anyio_backend, default_editor_settings):
                 yield client
 
 
+def test_dockerfile_builds_frontend_and_worker_in_separate_stage():
+    root = Path(__file__).resolve().parents[1]
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM node:22.12.0-bookworm-slim AS frontend" in dockerfile
+    assert "RUN npm ci" in dockerfile
+    assert "npm run build:editor" in dockerfile and "npm run build:css" in dockerfile
+    assert "COPY --from=frontend /app/app/static/editor ./app/static/editor" in dockerfile
+    assert "COPY --from=frontend /app/app/editor_runtime ./app/editor_runtime" in dockerfile
+    assert "COPY --from=frontend /app/app/static/css/tailwind.css ./app/static/css/tailwind.css" in dockerfile
+    runtime = dockerfile.split("AS runtime", 1)[1]
+    assert "node" not in runtime.lower().replace("python:3.12.16-slim-bookworm", "")
+
+
 @pytest.mark.anyio
 async def test_home_renders_markletto_without_database(client):
     response = await client.get("/")
@@ -39,7 +53,7 @@ async def test_home_renders_markletto_without_database(client):
     assert re.search(r'<textarea id="author-name"[^>]*maxlength="50"[^>]*>', article_form)
     assert len(re.findall(r"<textarea\b", article_form)) == 2
     assert 'type="hidden" id="content" name="content"' in article_form
-    assert re.findall(r'<button type="submit"[^>]*>(.*?)</button>', response.text) == ["Publish"]
+    assert re.findall(r'<button type="submit"[^>]*>(.*?)</button>', article_form) == ["Publish"]
     assert "Save draft" not in response.text
     assert "My drafts" not in response.text
     assert '<body class="mk-ui min-h-screen markletto-editor" data-theme="dark">' in response.text
@@ -143,7 +157,8 @@ async def test_editor_exposes_mobile_controls_and_modals_without_duplicate_ids(c
 async def test_home_references_served_static_assets(client):
     page = await client.get("/")
     assets = re.findall(r'(?:href|src)="([^"]+/static/[^"]+)"', page.text)
-    assert {url.split("/static/")[1] for url in assets} == {
+    assert all("?v=" in url for url in assets)
+    assert {url.split("/static/")[1].split("?")[0] for url in assets} == {
         "favicon.svg",
         "css/tailwind.css",
         "css/design-system.css",
@@ -179,12 +194,14 @@ async def test_home_references_served_static_assets(client):
         response = await client.get(url)
         assert response.status_code == 200, url
         assert response.content
+        assert response.headers["cache-control"] == "no-cache"
 
 
 @pytest.mark.anyio
 async def test_design_system_serves_local_fonts_icons_and_licenses(client):
     css = await client.get("/static/css/design-system.css")
     assert css.status_code == 200 and "text/css" in css.headers["content-type"]
+    assert css.headers["cache-control"] == "no-cache"
     assert ".mk-ui" in css.text and '[data-theme="light"]' in css.text
     assert "color-scheme: dark" in css.text
     assert "fonts.googleapis" not in css.text and "@import" not in css.text
@@ -203,7 +220,7 @@ async def test_design_system_serves_local_fonts_icons_and_licenses(client):
         response = await client.get("/static/" + path.removeprefix("../"))
         assert response.status_code == 200 and response.content.startswith(b"wOF2")
         assert response.headers["content-type"] == "font/woff2"
-    for path in ("ai.svg", "moon.svg", "sun.svg", "plus.svg", "send.svg", "corner-down-left.svg"):
+    for path in ("ai.svg", "moon.svg", "sun.svg", "plus.svg", "send.svg"):
         response = await client.get(f"/static/icons/markletto/{path}")
         assert response.status_code == 200 and b"<svg" in response.content
         assert response.headers["content-type"] == "image/svg+xml"
@@ -269,11 +286,14 @@ def test_editor_settings_have_documented_defaults(monkeypatch):
     from app.config import Settings
 
     for key in ("AI_ENABLED", "DEFAULT_THEME", "THEME_SWITCHER_ENABLED",
-                "TITLE_MAX_LENGTH", "AUTHOR_NAME_MAX_LENGTH"):
+                "TITLE_MAX_LENGTH", "AUTHOR_NAME_MAX_LENGTH", "MAX_JSON_BODY_BYTES",
+                "MAX_IMAGE_UPLOAD_BYTES", "MAX_MEDIA_STORAGE_BYTES", "MEDIA_ORPHAN_MIN_AGE_HOURS"):
         monkeypatch.delenv(key, raising=False)
     settings = Settings(database_url="postgresql+psycopg://127.0.0.1:1/unused", _env_file=None)
     assert (settings.ai_enabled, settings.default_theme, settings.theme_switcher_enabled) == (True, "dark", True)
     assert (settings.title_max_length, settings.author_name_max_length) == (100, 50)
+    assert (settings.max_json_body_bytes, settings.max_image_upload_bytes) == (4 * 1024 * 1024, 5 * 1024 * 1024)
+    assert (settings.max_media_storage_bytes, settings.media_orphan_min_age_hours) == (512 * 1024 * 1024, 24)
 
 
 @pytest.mark.anyio
@@ -342,6 +362,42 @@ async def test_preview_renders_external_https_image_without_raw_html(client):
 async def test_preview_rejects_oversized_markdown(client):
     response = await client.post("/preview", json={"markdown": "a" * 200_001})
     assert response.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_json_body_limit_rejects_oversized_requests_before_parsing(monkeypatch):
+    from app.main import create_app
+
+    monkeypatch.setenv("MARKLETTO_DATABASE_URL", "postgresql+psycopg://127.0.0.1:1/unused")
+    monkeypatch.setenv("MAX_JSON_BODY_BYTES", "1024")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test",
+    ) as client:
+        body = b'{"markdown":"' + b"private-marker" + b"x" * 2000 + b'"}'
+        for headers in (
+            {"Content-Type": "application/json"},
+            {"Content-Type": "application/vnd.api+json"},
+            {"Content-Type": "text/plain"},
+            {},
+        ):
+            response = await client.post("/preview", content=body, headers=headers)
+            assert response.status_code == 413, headers
+            assert response.headers["cache-control"] == "no-store"
+            assert "private-marker" not in response.text
+        duplicate = await client.post(
+            "/preview", content=body,
+            headers=[("Content-Type", "application/json"), ("Content-Type", "text/plain")],
+        )
+        assert duplicate.status_code == 413
+
+        async def chunks():
+            yield b'{"markdown":"private-marker'
+            yield b"x" * 2000
+            yield b'"}'
+
+        streamed = await client.post("/preview", content=chunks())
+        assert streamed.status_code == 413
+        assert "private-marker" not in streamed.text
 
 
 @pytest.mark.anyio

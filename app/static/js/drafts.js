@@ -107,6 +107,32 @@ document.addEventListener("DOMContentLoaded", () => {
     const writeHeaders = {"Content-Type": "application/json", "X-Markletto-Intent": "author-write"};
     const fetchOptions = {mode: "same-origin", redirect: "error"};
     let articlePath = form.dataset.articlePath;
+    let version = form.dataset.articleVersion || "";
+    function makePublishKey() {
+        const bytes = new Uint8Array(32);
+        if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+        else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    }
+    const publishKey = makePublishKey();
+    function responseVersion(response) {
+        const raw = response.headers?.get?.("etag");
+        if (!raw) return null;
+        const match = /"(\d+)"/.exec(raw.trim()) || /^(\d+)$/.exec(raw.trim());
+        return match ? match[1] : null;
+    }
+    function applyLocation(response) {
+        const path = response.headers?.get?.("location");
+        if (!path?.startsWith("/") || new URL(path, window.location.href).origin !== window.location.origin) {
+            throw new Error("Invalid article location");
+        }
+        window.history.replaceState(null, "", path);
+        articlePath = path;
+        if (form.dataset) form.dataset.aiScope = `article:${path}`;
+        if (typeof form.dispatchEvent === "function" && typeof CustomEvent === "function") {
+            form.dispatchEvent(new CustomEvent("markletto-ai-scope-change", {bubbles: true}));
+        }
+    }
 
     const snapshot = () => ({
         title: title.value,
@@ -153,37 +179,57 @@ document.addEventListener("DOMContentLoaded", () => {
         function rememberUnconfirmed() {
             for (const field of Object.keys(payload)) unconfirmed.add(field);
         }
-        const request = () => fetch(articlePath || form.action, {
-            ...fetchOptions,
-            method: articlePath ? "PUT" : "POST",
-            headers: writeHeaders,
-            body: JSON.stringify(payload),
-        });
+        const wasUpdate = !!articlePath;
+        const request = () => {
+            const method = articlePath ? "PUT" : "POST";
+            const headers = {...writeHeaders};
+            if (method === "POST" && needsLock) headers["X-Markletto-Publish-Key"] = publishKey;
+            if (method === "PUT" && version) headers["If-Match"] = `"${version}"`;
+            return fetch(articlePath || form.action, {
+                ...fetchOptions,
+                method,
+                headers,
+                body: JSON.stringify(payload),
+            });
+        };
         try {
             // Serialize first publications that may set the author's cookie.
             const response = needsLock
                 ? await navigator.locks.request(authorLock, request)
                 : await request();
-            if (!articlePath && (response.status === 201 || (!needsLock && response.status === 200))) {
-                const path = response.headers.get("Location");
-                if (!path?.startsWith("/") || new URL(path, window.location.href).origin !== window.location.origin) {
-                    throw new Error("Invalid article location");
-                }
-                window.history.replaceState(null, "", path);
-                articlePath = path;
-            } else if (!articlePath || response.status !== 204) {
+            const etagVersion = responseVersion(response);
+            if (!wasUpdate && (response.status === 201 || response.status === 200)) {
+                applyLocation(response);
+            } else if (!wasUpdate && response.status === 409 && response.headers?.get?.("location")) {
+                applyLocation(response);
+                if (etagVersion) version = etagVersion;
+                for (const field of Object.keys(sent)) unconfirmed.add(field);
+                status.textContent =
+                    "This article was already published. Your newer edits are still here; publish again to update it.";
+                return;
+            } else if (wasUpdate && response.status === 204) {
+                // A successful response saves exactly what was sent, not text
+                // typed while the request was in flight.
+                if (etagVersion) version = etagVersion;
+            } else {
                 if (response.status >= 500) rememberUnconfirmed();
-                status.textContent = response.status >= 500
-                    ? "Could not confirm publication. Your text is still in the editor."
-                    : response.status === 404
-                    ? "This article cannot be edited in this browser."
-                    : response.status === 409
-                        ? "This draft is already public. Your changes were not published."
-                        : "Could not publish. Your changes were not saved.";
+                if (response.status === 409 && wasUpdate) {
+                    if (etagVersion) version = etagVersion;
+                    status.textContent =
+                        "This article changed in another tab. Your edits are still here. " +
+                        "Publish again to replace the other version, or reload to get the latest version.";
+                } else {
+                    status.textContent = response.status >= 500
+                        ? "Could not confirm publication. Your text is still in the editor."
+                        : response.status === 404
+                        ? "This article cannot be edited in this browser."
+                        : response.status === 409
+                            ? "This draft is already public. Your changes were not published."
+                            : "Could not publish. Your changes were not saved.";
+                }
                 return;
             }
-            // A successful response saves exactly what was sent, not text typed
-            // while the request was in flight.
+            if (etagVersion) version = etagVersion;
             baseline = sent;
             unconfirmed.clear();
             trackChanges();

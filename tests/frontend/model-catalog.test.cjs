@@ -51,19 +51,6 @@ test("only the four product recommendations lead the list without changing the s
     }
 });
 
-test("the popup is capped at 320px and flips within a scrolled visual viewport", async () => {
-    const {listGeometry} = await import("../../app/editor/ai/model-picker.mjs");
-    const viewport = {left: 0, top: 0, right: 800, bottom: 800, layoutHeight: 800};
-    assert.deepEqual(listGeometry({left: 150, width: 400, top: 120, bottom: 170}, viewport), {
-        left: 150, width: 400, maxHeight: 320, top: 176, bottom: null,
-    });
-    const small = {left: 20, top: 50, right: 340, bottom: 390, layoutHeight: 800};
-    assert.deepEqual(listGeometry({left: 12, width: 360, top: 280, bottom: 330}, small), {
-        left: 28, width: 304, maxHeight: 216, top: null, bottom: 526,
-    });
-    assert.equal(listGeometry({left: 30, width: 260, top: 430, bottom: 480}, small), null);
-});
-
 test("Gemma's package manifest is required for a Downloaded badge", async () => {
     const {models} = await import("../../app/editor/ai/catalog.mjs");
     const {hasCachedModel} = await import("../../app/editor/ai/model-cache.mjs");

@@ -28,7 +28,6 @@ IMAGE_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
-MAX_UPLOAD = 5 * 1024 * 1024
 MAX_PIXELS = 16_000_000
 MAX_DIMENSION = 8192
 MAX_STORED = 24 * 1024 * 1024
@@ -42,11 +41,12 @@ def media_error(status: int, detail: str) -> HTTPException:
 
 async def read_upload(request: Request) -> bytearray:
     data = bytearray()
+    limit = request.app.state.max_image_upload_bytes
     try:
         async with asyncio.timeout(20):
             async for chunk in request.stream():
-                if len(data) + len(chunk) > MAX_UPLOAD:
-                    raise media_error(413, "Images must be at most 5 MiB")
+                if len(data) + len(chunk) > limit:
+                    raise media_error(413, "Image upload is too large")
                 data.extend(chunk)
     except TimeoutError:
         raise media_error(408, "Image upload timed out") from None
@@ -93,6 +93,19 @@ def normalize_image(data: bytearray, format_name: str) -> bytes:
         raise media_error(415, "Invalid or unsupported image") from None
 
 
+def stored_total_bytes(root: Path) -> int:
+    if not root.is_dir():
+        return 0
+    total = 0
+    for path in root.iterdir():
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
 def upload_image(request: Request, data: bytearray, format_name: str) -> Response:
     png = normalize_image(data, format_name)
     root = request.app.state.media_dir
@@ -106,14 +119,17 @@ def upload_image(request: Request, data: bytearray, format_name: str) -> Respons
         session.add(MediaImage(id=image_id, author_id=author_id))
         session.flush()
         path = stored_path(root, image_id)
-        root.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as file:
-            try:
-                file.write(png)
-            except BaseException:
-                file.close()
-                path.unlink(missing_ok=True)
-                raise
+        with request.app.state.media_write_lock:
+            root.mkdir(parents=True, exist_ok=True)
+            if stored_total_bytes(root) + len(png) > request.app.state.max_media_storage_bytes:
+                raise media_error(413, "Image storage limit reached")
+            with path.open("xb") as file:
+                try:
+                    file.write(png)
+                except BaseException:
+                    file.close()
+                    path.unlink(missing_ok=True)
+                    raise
         # If commit's outcome is uncertain, preserve the file; without the
         # committed row no request can serve it.
         session.commit()
@@ -174,10 +190,9 @@ def origin_key(url: SplitResult) -> tuple[str, str | None, int]:
     return url.scheme, url.hostname, 443 if port is None else port
 
 
-def local_image_references(request: Request, markdown: str) -> Iterator[UUID]:
+def local_image_references_from(prefix: str, public_origin: str, markdown: str) -> Iterator[UUID]:
     """Resolve local image URLs in Markdown order using the configured origin."""
-    prefix = request.url_for("get_image", image_id=UUID(int=0)).path.rsplit("/", 1)[0] + "/"
-    origin = origin_key(urlsplit(request.app.state.public_origin))
+    origin = origin_key(urlsplit(public_origin))
     for url in image_urls(markdown):
         parsed = urlsplit(url)
         if parsed.scheme:
@@ -194,6 +209,11 @@ def local_image_references(request: Request, markdown: str) -> Iterator[UUID]:
                 continue
             if suffix == str(image_id):
                 yield image_id
+
+
+def local_image_references(request: Request, markdown: str) -> Iterator[UUID]:
+    prefix = request.url_for("get_image", image_id=UUID(int=0)).path.rsplit("/", 1)[0] + "/"
+    yield from local_image_references_from(prefix, request.app.state.public_origin, markdown)
 
 
 def first_public_image_url(request: Request, session: Session, markdown: str) -> str | None:

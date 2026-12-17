@@ -19,6 +19,10 @@ def default_editor_settings(monkeypatch):
     monkeypatch.setenv("THEME_SWITCHER_ENABLED", "true")
     monkeypatch.setenv("TITLE_MAX_LENGTH", "100")
     monkeypatch.setenv("AUTHOR_NAME_MAX_LENGTH", "50")
+    monkeypatch.setenv("MAX_JSON_BODY_BYTES", str(4 * 1024 * 1024))
+    monkeypatch.setenv("MAX_IMAGE_UPLOAD_BYTES", str(5 * 1024 * 1024))
+    monkeypatch.setenv("MAX_MEDIA_STORAGE_BYTES", str(512 * 1024 * 1024))
+    monkeypatch.setenv("MEDIA_ORPHAN_MIN_AGE_HOURS", "24")
 
 
 @pytest.fixture

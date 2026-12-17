@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -6,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from jinja2 import pass_context
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -24,6 +27,73 @@ AI_WORKER_CSP = (
 )
 
 
+class NoCacheStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
+class JSONBodyLimitMiddleware:
+    """Reject oversized JSON bodies before FastAPI parses them."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def too_large(self, scope, receive, send):
+        response = JSONResponse(
+            {"detail": "Request body too large"}, status_code=413, headers={"Cache-Control": "no-store"}
+        )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        method = scope.get("method", "")
+        path = scope.get("path", "")
+        if method not in {"POST", "PUT", "PATCH"} or path.rstrip("/") == "/media/images":
+            return await self.app(scope, receive, send)
+        # FastAPI parses JSON bodies without Content-Type and with +json
+        # subtypes, so limit every non-upload write method regardless of the
+        # declared media type. Conflicting duplicate lengths are safe because
+        # the streamed body is counted as well.
+        for key, value in scope.get("headers", []):
+            if key.lower() != b"content-length":
+                continue
+            try:
+                if int(value) > self.max_bytes:
+                    return await self.too_large(scope, receive, send)
+            except ValueError:
+                continue
+        chunks = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                continue
+            body = message.get("body", b"")
+            total += len(body)
+            if total > self.max_bytes:
+                return await self.too_large(scope, receive, send)
+            chunks.append(body)
+            if not message.get("more_body", False):
+                break
+        body = b"".join(chunks)
+
+        async def replay():
+            nonlocal body
+            if body is not None:
+                current, body = body, None
+                return {"type": "http.request", "body": current, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, replay, send)
+
+
 def create_app() -> FastAPI:
     settings = Settings()
 
@@ -31,14 +101,18 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.engine = build_engine(settings)
         app.state.media_upload_slots = asyncio.Semaphore(2)
+        app.state.media_write_lock = threading.Lock()
         try:
             yield
         finally:
             app.state.engine.dispose()
 
     app = FastAPI(title="Markletto", version=__version__, lifespan=lifespan)
+    app.add_middleware(JSONBodyLimitMiddleware, max_bytes=settings.max_json_body_bytes)
     app.state.public_origin = str(settings.public_origin).rstrip("/")
     app.state.media_dir = settings.media_dir.resolve()
+    app.state.max_image_upload_bytes = settings.max_image_upload_bytes
+    app.state.max_media_storage_bytes = settings.max_media_storage_bytes
     app.state.article_limits = {
         "title": settings.title_max_length,
         "author_name": settings.author_name_max_length,
@@ -64,7 +138,28 @@ def create_app() -> FastAPI:
             },
         )
 
-    app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+    static_root = (APP_DIR / "static").resolve()
+    static_versions: dict[tuple[str, int, int], str] = {}
+
+    def static_version(path: str) -> str:
+        target = (static_root / path.lstrip("/")).resolve()
+        if not target.is_relative_to(static_root) or not target.is_file():
+            return ""
+        stat = target.stat()
+        key = (str(target), stat.st_mtime_ns, stat.st_size)
+        if key not in static_versions:
+            static_versions[key] = hashlib.sha256(target.read_bytes()).hexdigest()[:12]
+        return static_versions[key]
+
+    @pass_context
+    def static_url(context, path: str) -> str:
+        request = context["request"]
+        clean = path if path.startswith("/") else "/" + path
+        url = str(request.url_for("static", path=clean))
+        version = static_version(clean)
+        return f"{url}?v={version}" if version else url
+
+    app.mount("/static", NoCacheStaticFiles(directory=static_root), name="static")
     app.state.templates = Jinja2Templates(directory=APP_DIR / "templates")
     app.state.templates.env.globals.update(
         editor_ai_enabled=settings.ai_enabled,
@@ -72,6 +167,7 @@ def create_app() -> FastAPI:
         editor_theme_switcher_enabled=settings.theme_switcher_enabled,
         title_max_length=settings.title_max_length,
         author_name_max_length=settings.author_name_max_length,
+        static_url=static_url,
     )
 
     @app.get("/", response_class=HTMLResponse)

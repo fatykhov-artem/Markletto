@@ -1,6 +1,8 @@
 # Keep the build context limited to files needed to run Markletto.
 **
 !Dockerfile
+!package.json
+!package-lock.json
 !pyproject.toml
 !uv.lock
 !alembic.ini
@@ -9,6 +11,8 @@
 !app/**
 !migrations/
 !migrations/**
+!scripts/
+!scripts/build-editor.mjs
 
 **/__pycache__/
 **/*.py[cod]

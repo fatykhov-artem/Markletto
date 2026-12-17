@@ -94,9 +94,10 @@ async def test_open_graph_uses_published_content_and_configured_origin(media_app
         assert (await owner.get(pending)).headers["cross-origin-resource-policy"] == "same-origin"
 
         response = await owner.put(
-            path, headers=WRITE_HEADERS, json={"title": "Revised", "markdown": f"New **published** text.\n\n![Image]({pending})"}
+            path, headers={**WRITE_HEADERS, "If-Match": '"1"'},
+            json={"title": "Revised", "markdown": f"New **published** text.\n\n![Image]({pending})"},
         )
-        assert response.status_code == 204
+        assert response.status_code == 204 and response.headers["etag"] == '"2"'
         updated = Head((await reader.get(path)).text)
         assert updated.og["og:title"] == "Revised"
         assert updated.og["og:description"] == "New published text."
@@ -132,7 +133,7 @@ async def test_open_graph_skips_nonpublic_and_missing_images_and_preserves_order
         assert (await reader.get(first)).status_code == 200
         assert (await reader.get(private)).status_code == 404
         assert (await reader.get(missing)).status_code == 404
-        assert (await owner.put(path, headers=WRITE_HEADERS, json={
+        assert (await owner.put(path, headers={**WRITE_HEADERS, "If-Match": '"1"'}, json={
             "markdown": f"![Private]({private})\n\n![External](https://example.test/external.png)"
         })).status_code == 204
         assert "og:image" not in Head((await reader.get(path)).text).og

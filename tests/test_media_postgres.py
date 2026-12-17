@@ -97,14 +97,20 @@ async def test_image_preview_publish_and_revoke_after_article_edit(media_apps):
         assert new_path != path and (await reader.get(new_path)).status_code == 404
 
         changed = f"![First]({ORIGIN}{path}?v=1)\n\n![Second]({new_path}?v=1#photo)"
-        assert (await owner.put(public, headers=WRITE_HEADERS, json={"markdown": changed})).status_code == 204
+        updated = await owner.put(
+            public, headers={**WRITE_HEADERS, "If-Match": '"1"'}, json={"markdown": changed}
+        )
+        assert updated.status_code == 204 and updated.headers["etag"] == '"2"'
         page = await reader.get(public)
         assert page.status_code == 200 and f'src="{new_path}?v=1#photo"' in page.text
         assert (await reader.get(path)).content == stored
         assert (await reader.get(new_path)).content == stored
         assert (await reader.get(new_path + "?v=1")).content == stored
         assert (await reader.head(new_path)).status_code == 200
-        assert (await owner.put(public, headers=WRITE_HEADERS, json={"markdown": f"![Only first]({path})"})).status_code == 204
+        assert (await owner.put(
+            public, headers={**WRITE_HEADERS, "If-Match": updated.headers["etag"]},
+            json={"markdown": f"![Only first]({path})"},
+        )).status_code == 204
         assert (await reader.get(new_path)).status_code == 404
         assert (await owner.get(new_path)).content == stored
 
@@ -123,6 +129,24 @@ async def test_bad_image_does_not_create_cookie_or_file(media_apps, mime, body, 
         response = await client.post("/media/images", headers=upload_headers(mime), content=body)
         assert response.status_code == expected
         assert "set-cookie" not in response.headers
+        assert not list(root.glob("*"))
+
+
+async def test_upload_and_storage_limits_follow_settings(media_apps, monkeypatch):
+    create_app, root = media_apps
+    monkeypatch.setenv("MAX_IMAGE_UPLOAD_BYTES", "10")
+    async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        too_large = await client.post("/media/images", headers=upload_headers(), content=png())
+        assert too_large.status_code == 413
+        assert "set-cookie" not in too_large.headers
+        assert not list(root.glob("*"))
+
+    monkeypatch.setenv("MAX_IMAGE_UPLOAD_BYTES", str(5 * 1024 * 1024))
+    monkeypatch.setenv("MAX_MEDIA_STORAGE_BYTES", "1")
+    async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        full = await client.post("/media/images", headers=upload_headers(), content=png())
+        assert full.status_code == 413
+        assert "set-cookie" not in full.headers
         assert not list(root.glob("*"))
 
 

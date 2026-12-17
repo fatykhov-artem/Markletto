@@ -54,9 +54,12 @@ async def test_existing_private_draft_remains_accessible_only_via_its_link(apps)
         assert sorted(response.status_code for response in answers) == [200, 201]
         public = next(response.headers["location"] for response in answers if response.status_code == 201)
         assert all(response.headers["location"] == public for response in answers)
-        assert (await owner.post(
+        conflict = await owner.post(
             publish_path, json={"markdown": "# Other content"}, headers=WRITE_HEADERS
-        )).status_code == 409
+        )
+        assert conflict.status_code == 409
+        assert conflict.headers["location"] == public
+        assert conflict.headers["etag"].startswith('"')
         assert "<h1>Published</h1>" in (await reader.get(public)).text
         redirect = await owner.get(edit)
         assert redirect.status_code == 303 and redirect.headers["location"] == public

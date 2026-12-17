@@ -10,7 +10,7 @@ function storedSelection(storage, models) {
     return models[0].id;
 }
 
-export function createModelService({models, storage, createRuntime, checkCompatibility, checkCache}) {
+export function createModelService({models, storage, createRuntime, checkCompatibility, checkCache, readCacheStatus}) {
     const listeners = new Set();
     let runtime = null;
     let busy = false;
@@ -70,19 +70,6 @@ export function createModelService({models, storage, createRuntime, checkCompati
         }
     }
 
-    async function generate(messages, options = {}) {
-        if (!state.ready || busy || !runtime) throw new Error("The local model is not ready.");
-        busy = true;
-        try {
-            return await runtime.generate(messages, options);
-        } catch (error) {
-            if (error?.code !== "cancelled" && state.phase !== "error") reportFailure(error);
-            throw error;
-        } finally {
-            busy = false;
-        }
-    }
-
     async function cancel() {
         if (!state.ready || !busy || !runtime || typeof runtime.interrupt !== "function") return false;
         try {
@@ -112,13 +99,61 @@ export function createModelService({models, storage, createRuntime, checkCompati
         }
     }
 
-    async function cachedModels() {
+    async function cacheStatus() {
+        if (typeof readCacheStatus === "function") {
+            try {
+                const status = await readCacheStatus();
+                if (status && Array.isArray(status.complete)) {
+                    return {
+                        complete: status.complete,
+                        local: Array.isArray(status.local) ? status.local : status.complete,
+                        unknown: Array.isArray(status.unknown) ? status.unknown : [],
+                    };
+                }
+            } catch { /* Fall through to the basic check. */ }
+        }
+        const unknown = [];
         const cached = await Promise.all(models.map(async ({id}) => {
             try {
                 return await checkCache(id) ? id : null;
-            } catch { return null; }
+            } catch {
+                unknown.push(id);
+                return null;
+            }
         }));
-        return cached.filter(Boolean);
+        const complete = cached.filter(Boolean);
+        return {complete, local: [...complete], unknown};
+    }
+
+    async function cachedModels() {
+        return (await cacheStatus()).complete;
+    }
+
+    async function deleteModel(id) {
+        if (!models.some(item => item.id === id) || busy) return false;
+        busy = true;
+        let temporary = false;
+        try {
+            if (state.ready && state.active === id) {
+                if (runtime) await runtime.unload();
+                update({phase: "idle", active: null, ready: false, progress: null, error: null});
+            }
+            if (!runtime) {
+                const next = createRuntime(error => { if (runtime === next) reportFailure(error); });
+                runtime = next;
+                temporary = true;
+            }
+            if (typeof runtime.deleteModel !== "function") return false;
+            return await runtime.deleteModel(id);
+        } catch {
+            return false;
+        } finally {
+            if (temporary && runtime && !state.ready) {
+                runtime.close?.();
+                runtime = null;
+            }
+            busy = false;
+        }
     }
 
     return {
@@ -129,6 +164,6 @@ export function createModelService({models, storage, createRuntime, checkCompati
             listener(state);
             return () => listeners.delete(listener);
         },
-        save, generate, budget, generateOperation, cancel, cachedModels,
+        save, budget, generateOperation, cancel, cachedModels, cacheStatus, deleteModel,
     };
 }

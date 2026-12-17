@@ -43,3 +43,19 @@ test("embedded model catalog labels Install, Use model and Current model", async
         {disabled: false, label: "Use model"});
     assert.deepEqual(catalogAction({state: "error", picked: "a", busy: true}), {disabled: true, label: "Install"});
 });
+
+test("context measurement stays silent while limit warnings remain visible", async () => {
+    const [{contextMessage}, {contextMessages}] = await Promise.all([
+        import("../../app/editor/ai/selection-edit.mjs"), import("../../app/editor/ai/context.mjs"),
+    ]);
+    assert.equal(contextMessage({ready: true, hasTarget: true, budget: null, message: ""}), "");
+    assert.equal(contextMessage({
+        ready: true, hasTarget: true, budget: {used: 1, limit: 1, issue: "instruction"}, message: "",
+    }), contextMessages.instruction);
+    assert.equal(contextMessage({
+        ready: true, hasTarget: true, budget: {used: 1, limit: 10, issue: null}, message: "Error",
+    }), "Error");
+    assert.equal(contextMessage({ready: false, hasTarget: true, budget: null, message: ""}),
+        "Load a local model to continue.");
+});
+

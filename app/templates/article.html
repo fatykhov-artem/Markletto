@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 
-{% block legacy_styles %}{% endblock %}
 {% block body_class %}mk-ui min-h-screen published-article{% endblock %}
 {% block body_theme %} data-theme="{{ 'light' if request.query_params.get('theme') == 'light' else 'dark' }}"{% endblock %}
 
@@ -19,5 +18,5 @@
 {% endblock %}
 
 {% block extra_head %}
-<link href="{{ url_for('static', path='/css/highlight.css') }}" rel="stylesheet">
+<link href="{{ static_url('/css/highlight.css') }}" rel="stylesheet">
 {% endblock %}

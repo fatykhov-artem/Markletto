@@ -1,4 +1,6 @@
+import re
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -8,16 +10,19 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.authors import (
     WriteAuthor, WriteSession, author_token, create_author, lookup_author,
-    require_owner, set_author_cookie,
+    require_owner, rotate_author_token, set_author_cookie,
 )
 from app.markdown import markdown_description, render_markdown
 from app.media import first_public_image_url, update_article_images
 from app.models import Article
 
+PUBLISH_KEY_HEADER = "X-Markletto-Publish-Key"
+PUBLISH_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 PRIVATE = {"Cache-Control": "no-store"}
 PAGE_HEADERS = {
     **PRIVATE,
@@ -128,6 +133,41 @@ def open_draft(request: Request, article_id: UUID):
         )
 
 
+def article_etag(article: Article) -> str:
+    return f'"{article.version}"'
+
+
+def request_publish_key(request: Request) -> bytes | None:
+    values = request.headers.getlist(PUBLISH_KEY_HEADER)
+    if not values:
+        return None
+    if len(values) != 1 or PUBLISH_KEY_PATTERN.fullmatch(values[0]) is None:
+        raise HTTPException(400, "Invalid publish key", headers=PRIVATE)
+    return sha256(values[0].encode("ascii")).digest()
+
+
+def require_article_version(request: Request, article: Article) -> None:
+    values = request.headers.getlist("If-Match")
+    if not values:
+        raise HTTPException(
+            428, "Article version required", headers={**PRIVATE, "ETag": article_etag(article)}
+        )
+    if len(values) != 1:
+        raise HTTPException(400, "Invalid article version", headers=PRIVATE)
+    candidate = values[0].strip()
+    if candidate.startswith("W/"):
+        candidate = candidate[2:]
+    if len(candidate) >= 2 and candidate[0] == candidate[-1] == '"':
+        candidate = candidate[1:-1]
+    if not candidate.isdigit() or int(candidate) < 1:
+        raise HTTPException(400, "Invalid article version", headers=PRIVATE)
+    if int(candidate) != article.version:
+        raise HTTPException(
+            409, "Article changed in another tab",
+            headers={**PRIVATE, "ETag": article_etag(article)},
+        )
+
+
 def mark_published(article: Article) -> None:
     article.status = "published"
     article.public_id = uuid4()
@@ -143,22 +183,73 @@ def public_path(request: Request, public_id: UUID) -> str:
     return request.url_for("public_article", public_id=public_id).path
 
 
+def replay_first_publish(
+    request: Request, session: Session, article: Article, data: DraftInput, author_id: UUID | None
+) -> Response:
+    if author_id is not None and author_id != article.author_id:
+        raise HTTPException(404, "Resource not found", headers=PRIVATE)
+    token = None
+    if author_id is None and article.publish_author_created:
+        # The original response never reached a newly created author. The
+        # high-entropy idempotency key is the capability to recover the cookie.
+        token = rotate_author_token(session, article.author_id)
+        session.commit()
+    location = public_path(request, article.public_id)
+    headers = {**PRIVATE, "Location": location, "ETag": article_etag(article)}
+    same_content = (
+        article.title == data.title
+        and article.author_name == data.author_name
+        and article.markdown == data.markdown
+    )
+    if same_content:
+        response = Response(status_code=200, headers=headers)
+    else:
+        response = JSONResponse(
+            {"detail": "Article already published"}, status_code=409, headers=headers
+        )
+    if token is not None:
+        set_author_cookie(response, token)
+    return response
+
+
 @router.post("/articles", status_code=201)
 def publish_new_article(
     request: Request, data: DraftInput, session: WriteSession, author_id: WriteAuthor
 ):
     validate_article_limits(request, data)
+    key_hash = request_publish_key(request)
+    if key_hash is not None:
+        existing = session.scalar(select(Article).where(Article.publish_key_hash == key_hash))
+        if existing is not None:
+            return replay_first_publish(request, session, existing, data, author_id)
+    existing_author_id = author_id
+    author_created = author_id is None
     token = None
-    if author_id is None:
+    if author_created:
         author_id, token = create_author(session)
-    article = Article(author_id=author_id, **data.model_dump())
+    article = Article(
+        author_id=author_id, **data.model_dump(),
+        publish_key_hash=key_hash, publish_author_created=author_created,
+    )
     mark_published(article)
-    session.add(article)
-    session.flush()
-    update_article_images(request, session, article)
-    location = public_path(request, article.public_id)
-    session.commit()
-    response = Response(status_code=201, headers={**PRIVATE, "Location": location})
+    try:
+        session.add(article)
+        session.flush()
+        update_article_images(request, session, article)
+        location = public_path(request, article.public_id)
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        if key_hash is None:
+            raise
+        existing = session.scalar(select(Article).where(Article.publish_key_hash == key_hash))
+        if existing is None:
+            raise
+        return replay_first_publish(request, session, existing, data, existing_author_id)
+    response = Response(
+        status_code=201,
+        headers={**PRIVATE, "Location": location, "ETag": article_etag(article)},
+    )
     if token is not None:
         set_author_cookie(response, token)
     return response
@@ -173,17 +264,32 @@ def publish_saved_draft(
     changes = data.model_dump(exclude_unset=True)
     if article.status != "draft":
         if any(getattr(article, field) != value for field, value in changes.items()):
-            raise HTTPException(409, "Article status changed", headers=PRIVATE)
+            raise HTTPException(
+                409, "Article status changed",
+                headers={
+                    **PRIVATE,
+                    "ETag": article_etag(article),
+                    "Location": public_path(request, article.public_id),
+                },
+            )
         return Response(
             status_code=200,
-            headers={**PRIVATE, "Location": public_path(request, article.public_id)},
+            headers={
+                **PRIVATE,
+                "Location": public_path(request, article.public_id),
+                "ETag": article_etag(article),
+            },
         )
     apply_content(article, changes)
     mark_published(article)
+    article.version += 1
     update_article_images(request, session, article)
     location = public_path(request, article.public_id)
     session.commit()
-    return Response(status_code=201, headers={**PRIVATE, "Location": location})
+    return Response(
+        status_code=201,
+        headers={**PRIVATE, "Location": location, "ETag": article_etag(article)},
+    )
 
 
 def find_public_article(session: Session, public_id: UUID, *, author_id: UUID | None = None):
@@ -202,14 +308,16 @@ def republish_article(request: Request, public_id: UUID, data: DraftChanges, ses
     if author_id is None:
         raise HTTPException(404, "Resource not found", headers=PRIVATE)
     article = find_public_article(session, public_id, author_id=author_id)
+    require_article_version(request, article)
     changes = data.model_dump(exclude_unset=True)
     if changes:
         apply_content(article, changes)
         article.updated_at = datetime.now(UTC)
+        article.version += 1
         if "markdown" in changes:
             update_article_images(request, session, article)
         session.commit()
-    return Response(status_code=204, headers=PRIVATE)
+    return Response(status_code=204, headers={**PRIVATE, "ETag": article_etag(article)})
 
 
 @router.get("/articles/{public_id}", response_class=HTMLResponse)

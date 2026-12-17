@@ -21,6 +21,13 @@ async function loadWorker() {
                     loader: "js",
                     contents: `
                         export const prebuiltAppConfig = {model_list: ${JSON.stringify(ids.map(model_id => ({model_id})))}};
+                        const deletes = () => globalThis.__workerDeletes ??= [];
+                        export async function deleteModelInCache(id) {
+                            deletes().push(["model", id]);
+                            if (globalThis.__workerDeleteFailure === "model") throw new Error("network unavailable");
+                        }
+                        export async function deleteChatConfigInCache(id) { deletes().push(["config", id]); }
+                        export async function deleteModelWasmInCache(id) { deletes().push(["wasm", id]); }
                         export class MLCEngine {
                             constructor() { globalThis.__workerEngine = this; this.interrupts = 0; }
                             setInitProgressCallback() {}
@@ -48,6 +55,7 @@ async function loadWorker() {
     });
     // A unique suffix busts the ESM cache so each test gets a fresh worker module.
     const source = `${result.outputFiles[0].text}\n// harness ${++loads}\n`;
+    globalThis.__workerDeletes = [];
     const listeners = [];
     const waiting = new Map();
     let nextId = 0;
@@ -77,7 +85,33 @@ async function loadWorker() {
             for (const listener of listeners) listener({data: {id, type, args}});
         });
     }
-    return {call, engine, ids};
+    return {call, engine, ids, models};
+}
+
+function cachedFixture(modelsToSeed) {
+    const entries = new Map();
+    const seed = model => {
+        const records = Array.from({length: model.shards}, (_, i) => ({dataPath: `params_shard_${i}.bin`}));
+        entries.set(`webllm/model|${model.base}tensor-cache.json`, () => Response.json({records}));
+        entries.set(`webllm/model|${model.base}tokenizer.json`, () => new Response("tokenizer"));
+        entries.set(`webllm/config|${model.base}mlc-chat-config.json`, () => new Response("{}"));
+        if (model.packageManifest) {
+            entries.set(`webllm/config|${model.base}${model.packageManifest}`, () => new Response("{}"));
+        }
+        entries.set(`webllm/wasm|${model.library}`, () => new Response("wasm"));
+        for (const {dataPath} of records) {
+            entries.set(`webllm/model|${model.base}${dataPath}`, () => new Response("shard"));
+        }
+    };
+    for (const model of modelsToSeed) seed(model);
+    const caches = {
+        entries,
+        async match(url, {cacheName}) { return entries.get(`${cacheName}|${url}`)?.(); },
+        async open(scope) {
+            return {async delete(url) { return entries.delete(`${scope}|${url}`); }};
+        },
+    };
+    return {entries, caches, seed};
 }
 
 test("worker abort interrupts an active operation, stays usable and keeps cancelled non-fatal", async () => {
@@ -136,4 +170,126 @@ test("worker maps finish reasons and clears an interrupt that arrived while idle
     });
     await assert.rejects(call("operation", [{mode: "generate", instruction: "Blocked"}]),
         error => error.code === "worker");
+});
+
+test("worker deletes only the selected model cache and preserves a shared WASM library", async () => {
+    const {call, ids, models} = await loadWorker();
+    await assert.rejects(call("deleteModel", ["not-a-model"]));
+    const target = models[0];
+    const first = cachedFixture([target]);
+    globalThis.self.caches = first.caches;
+    assert.equal(await call("deleteModel", [target.id]), true);
+    assert.deepEqual(globalThis.__workerDeletes, [
+        ["model", target.id], ["config", target.id], ["wasm", target.id],
+    ]);
+    assert.equal([...first.entries.keys()].some(key => key.includes(target.base) ||
+        key.includes(target.library)), false);
+    delete globalThis.self.caches;
+
+    const shared = models.find(item => models.some(other => other.id !== item.id &&
+        other.library === item.library));
+    assert.ok(shared, "catalog should contain models sharing a WASM library");
+    const other = models.find(item => item.id !== shared.id && item.library === shared.library);
+    const both = cachedFixture([shared, other]);
+    globalThis.self.caches = both.caches;
+    globalThis.__workerDeletes = [];
+    assert.equal(await call("deleteModel", [shared.id]), true);
+    assert.deepEqual(globalThis.__workerDeletes, [
+        ["model", shared.id], ["config", shared.id],
+    ]);
+    assert.equal([...both.entries.keys()].some(key => key.includes(shared.base)), false);
+    assert.ok([...both.entries.keys()].some(key => key.includes(other.base)));
+    assert.equal(both.entries.has(`webllm/wasm|${shared.library}`), true);
+    delete globalThis.self.caches;
+    assert.ok(ids.includes(shared.id) && ids.includes(other.id));
+});
+
+test("worker cleans interrupted downloads without tensor-cache.json and avoids network cache.add", async () => {
+    const {call, models} = await loadWorker();
+    const model = models[0];
+    const cache = cachedFixture([]);
+    cache.entries.set(`webllm/model|${model.base}tokenizer.json`, () => new Response("tokenizer"));
+    cache.entries.set(`webllm/config|${model.base}mlc-chat-config.json`, () => new Response("{}"));
+    cache.entries.set(`webllm/wasm|${model.library}`, () => new Response("wasm"));
+    globalThis.self.caches = cache.caches;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = () => { throw new Error("Network must not be used for cache deletion."); };
+    try {
+        assert.equal(await call("deleteModel", [model.id]), true);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+    assert.deepEqual(globalThis.__workerDeletes, [
+        ["config", model.id], ["wasm", model.id],
+    ]);
+    assert.equal(cache.entries.size, 0);
+
+    // Config-only leftovers are also removed without a manifest or network request.
+    cache.entries.set(`webllm/config|${model.base}mlc-chat-config.json`, () => new Response("{}"));
+    globalThis.__workerDeletes = [];
+    assert.equal(await call("deleteModel", [model.id]), true);
+    assert.deepEqual(globalThis.__workerDeletes, [["config", model.id], ["wasm", model.id]]);
+    delete globalThis.self.caches;
+});
+
+test("worker removes a lone known shard without a manifest and reports unverified cleanup", async () => {
+    const {call, models} = await loadWorker();
+    const model = models[0];
+    const cache = cachedFixture([]);
+    const shard = `webllm/model|${model.base}params_shard_3.bin`;
+    cache.entries.set(shard, () => new Response("shard"));
+    globalThis.self.caches = cache.caches;
+    assert.equal(await call("deleteModel", [model.id]), true);
+    assert.equal(cache.entries.has(shard), false);
+
+    const unique = models.find(item => models.every(other =>
+        other === item || (other.base !== item.base && other.library !== item.library)));
+    assert.ok(unique, "catalog should contain a model with unique cache artifacts");
+    const failing = {
+        entries: new Map([[`webllm/model|${unique.base}params_shard_0.bin`, () => new Response("shard")]]),
+        async match() { throw new Error("CacheStorage unavailable"); },
+        async open(scope) {
+            return {async delete(url) { failing.entries.delete(`${scope}|${url}`); return true; }};
+        },
+    };
+    globalThis.self.caches = failing;
+    assert.equal(await call("deleteModel", [unique.id]), false);
+    delete globalThis.self.caches;
+});
+
+test("worker does not report success when only tensor-cache remains", async () => {
+    const {call, models} = await loadWorker();
+    const model = models[0];
+    const cache = cachedFixture([model]);
+    const originalOpen = cache.caches.open;
+    cache.caches.open = async scope => {
+        const opened = await originalOpen(scope);
+        return {
+            async delete(url) {
+                if (scope === "webllm/model" && url.endsWith("tensor-cache.json")) return false;
+                return opened.delete(url);
+            },
+        };
+    };
+    globalThis.self.caches = cache.caches;
+    assert.equal(await call("deleteModel", [model.id]), false);
+    assert.equal(cache.entries.has(`webllm/model|${model.base}tensor-cache.json`), true);
+    delete globalThis.self.caches;
+});
+
+test("worker reports failure if WebLLM deletion throws and direct cleanup cannot remove leftovers", async () => {
+    const {call, models} = await loadWorker();
+    const model = models[0];
+    const cache = cachedFixture([model]);
+    globalThis.self.caches = {
+        async match(url, {cacheName}) { return cache.entries.get(`${cacheName}|${url}`)?.(); },
+        async open() { return {async delete() { return false; }}; },
+    };
+    globalThis.__workerDeleteFailure = "model";
+    try {
+        assert.equal(await call("deleteModel", [model.id]), false);
+    } finally {
+        globalThis.__workerDeleteFailure = undefined;
+        delete globalThis.self.caches;
+    }
 });

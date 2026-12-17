@@ -1,4 +1,4 @@
-import {operationMessages, planContext, SYSTEM_PROMPT} from "./context.mjs";
+import {contextHistory, operationMessages, planContext, SYSTEM_PROMPT, trimOldestHistory} from "./context.mjs";
 
 const emptyThinking = "<think>\n\n</think>\n\n";
 export const thinkingOptions = model => model.thinking === "qwen" ? {enable_thinking: false} : undefined;
@@ -20,7 +20,15 @@ export function measureContext(engine, model, operation) {
         // A template without a system placeholder must get the same text once,
         // before the user instruction rather than in a silently ignored role.
         if (!configTemplate?.includes("{system_message}")) {
-            return [{role: "user", content: `${SYSTEM_PROMPT}\n\n${messages[1].content}`}];
+            const rest = messages.slice(1);
+            const firstUser = rest.findIndex(message => message.role === "user");
+            if (firstUser === -1) return [{role: "user", content: SYSTEM_PROMPT}];
+            const content = `${SYSTEM_PROMPT}\n\n${rest[firstUser].content}`;
+            return [
+                ...rest.slice(0, firstUser),
+                {role: "user", content},
+                ...rest.slice(firstUser + 1),
+            ];
         }
         return messages;
     }
@@ -45,15 +53,69 @@ export function measureContext(engine, model, operation) {
             conv.config.system_prefix_token_ids?.length ?? 0);
     }
 
-    const messages = build(operation);
-    const total = prefillCount(messages);
-    const baseline = operation.instruction === "" ? total : prefillCount(build({...operation, instruction: ""}));
+    const coreMessages = build({...operation, history: [], title: ""});
+    const coreTotal = prefillCount(coreMessages);
+    const baseline = operation.instruction === "" ? coreTotal :
+        prefillCount(build({...operation, history: [], title: "", instruction: ""}));
     const selected = operation.mode === "edit" ? tokenizer.encode(operation.selection).length : 0;
-    const budget = planContext(window, operation, {baseline, total, selected});
+    let budget = planContext(window, operation, {baseline, total: coreTotal, selected});
+    let messages = coreMessages;
+    let total = coreTotal;
+    let historyCount = 0;
+    let titleIncluded = false;
+
+    if (!budget.issue) {
+        const free = Math.max(0, budget.limit - budget.used);
+        let history = contextHistory(operation.history);
+        while (history.length && history[0].role !== "user") history.shift();
+        const suffixes = [];
+        for (let current = history; current.length; current = trimOldestHistory(current)) {
+            suffixes.push(current);
+        }
+        let best = -1;
+        let bestMessages = null;
+        let bestTotal = coreTotal;
+        let low = 0;
+        let high = suffixes.length - 1;
+        while (low <= high) {
+            const middle = (low + high) >> 1;
+            const candidate = build({...operation, history: suffixes[middle], title: ""});
+            const measured = prefillCount(candidate);
+            if (measured - coreTotal <= free) {
+                best = middle;
+                bestMessages = candidate;
+                bestTotal = measured;
+                high = middle - 1;
+            } else {
+                low = middle + 1;
+            }
+        }
+        if (best >= 0) {
+            history = suffixes[best];
+            messages = bestMessages;
+            total = bestTotal;
+            historyCount = history.length;
+        } else {
+            history = [];
+        }
+        const title = operation.mode === "generate" && typeof operation.title === "string" ?
+            operation.title.trim() : "";
+        if (title) {
+            const candidate = build({...operation, history, title});
+            const measured = prefillCount(candidate);
+            if (measured - coreTotal <= free) {
+                messages = candidate;
+                total = measured;
+                titleIncluded = true;
+            }
+        }
+        budget = planContext(window, operation, {baseline, total, selected});
+    }
+
     return {
         messages, extra_body, budget: {
             ...budget, systemTokens: tokenizer.encode(SYSTEM_PROMPT).length,
-            baseline, selected, sliding: fixed === -1,
+            baseline, selected, sliding: fixed === -1, historyCount, titleIncluded,
         },
         // WebLLM 0.2.89 counts this prefilled header against max_tokens even
         // though it is already included in the counted input, not new output.
