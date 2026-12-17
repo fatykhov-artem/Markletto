@@ -6,6 +6,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+TITLE_MAX_LENGTH = 100
+AUTHOR_NAME_MAX_LENGTH = 50
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -22,6 +25,13 @@ class Settings(BaseSettings):
     ai_enabled: bool = Field(default=True, validation_alias="AI_ENABLED")
     default_theme: Literal["dark", "light"] = Field(default="dark", validation_alias="DEFAULT_THEME")
     theme_switcher_enabled: bool = Field(default=True, validation_alias="THEME_SWITCHER_ENABLED")
+    # Existing article columns keep larger legacy values; new writes use these limits.
+    title_max_length: int = Field(
+        default=TITLE_MAX_LENGTH, ge=1, le=200, validation_alias="TITLE_MAX_LENGTH"
+    )
+    author_name_max_length: int = Field(
+        default=AUTHOR_NAME_MAX_LENGTH, ge=1, le=120, validation_alias="AUTHOR_NAME_MAX_LENGTH"
+    )
 
     @field_validator("public_origin")
     @classmethod

@@ -32,6 +32,7 @@ export function createModelService({models, storage, createRuntime, checkCompati
             phase: "error", active: null, ready: false, progress: null,
             error: error instanceof ModelCompatibilityError ? error.message :
                 error?.code === "gpu" ? "The GPU could not run this model. Try the smaller model." :
+                    error?.code === "storage" ? "Browser storage is full. Free up space or choose a smaller model." :
                     error?.code === "integrity" ? "An invalid model file was removed from the cache. Save to retry." :
                     "Could not load or run the model. Check your connection, storage and GPU memory, then try again.",
         });
@@ -75,7 +76,36 @@ export function createModelService({models, storage, createRuntime, checkCompati
         try {
             return await runtime.generate(messages, options);
         } catch (error) {
-            if (state.phase !== "error") reportFailure(error);
+            if (error?.code !== "cancelled" && state.phase !== "error") reportFailure(error);
+            throw error;
+        } finally {
+            busy = false;
+        }
+    }
+
+    async function cancel() {
+        if (!state.ready || !busy || !runtime || typeof runtime.interrupt !== "function") return false;
+        try {
+            await runtime.interrupt();
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function budget(operation) {
+        if (!state.ready || busy || !runtime) throw new Error("The local model is not ready.");
+        return runtime.budget(operation);
+    }
+
+    async function generateOperation(operation) {
+        if (!state.ready || busy || !runtime) throw new Error("The local model is not ready.");
+        busy = true;
+        try {
+            return await runtime.operation(operation);
+        } catch (error) {
+            if (!["selection", "instruction", "length", "overflow", "context-unavailable", "cancelled"].includes(error?.code) &&
+                state.phase !== "error") reportFailure(error);
             throw error;
         } finally {
             busy = false;
@@ -99,6 +129,6 @@ export function createModelService({models, storage, createRuntime, checkCompati
             listener(state);
             return () => listeners.delete(listener);
         },
-        save, generate, cachedModels,
+        save, generate, budget, generateOperation, cancel, cachedModels,
     };
 }

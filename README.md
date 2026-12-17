@@ -17,16 +17,13 @@ After changing `app/editor/` or its dependencies, run `npm ci` and `npm run buil
 
 ## Local AI models
 
-Open **Local AI settings**, choose a model, and click **Save** to download and initialize it. The model runs in the browser with WebLLM; article content is not sent to an AI service. The initial download fetches the pinned model files from Hugging Face and GitHub. Model files are reused from the browser cache when available; opening the editor never starts a download or resumes a model.
+Open the **Ask AI** panel from the top AI button. When no model is selected, choose one from the embedded model catalog and click **Install** (or **Use model** for a cached model). The model runs in the browser with WebLLM; article content is not sent to an AI service. The initial download fetches the pinned model files from Hugging Face and GitHub and then initializes automatically. Model files are reused from the browser cache when available; opening the editor never starts a download or resumes a model.
 
-| Model | Initial model files |
-| --- | ---: |
-| Qwen2.5 0.5B Instruct (`q4f32_1`) | 291 MB |
-| Qwen2.5 1.5B Instruct (`q4f32_1`) | 882 MB |
+The [WebLLM](https://webllm.mlc.ai/models/) catalog in Markletto contains 23 builds: Qwen 3.5, 3, 2.5 and 2, Ministral 3, DeepSeek R1 Distill, Phi 3.5 Mini, and Gemma 4 E2B. The two original Qwen2.5 FP32 builds remain available. **Recommended** models appear first; this does not change your selection.
 
-These are decimal file sizes, not GPU memory requirements. Local AI requires WebGPU, a compatible GPU, available browser storage, and a secure context. Set `AI_ENABLED=false` to hide the AI controls and disable the AI worker.
+The embedded catalog shows the initial download size in decimal MB or GB, tags, and marks a model **Downloaded** only when its required files are cached. Local AI requires WebGPU, a compatible GPU, available browser storage, and a secure context. FP16 builds require the WebGPU `shader-f16` feature. Catalog entries include license and model-card metadata; check the linked model card for license terms. Set `AI_ENABLED=false` to hide the AI editing controls and disable the AI worker; the top AI button remains visible as a disabled gray icon.
 
-When the model is ready, select text and choose **Edit with AI** in the floating toolbar. Enter an instruction and press **Enter** or **Generate**. **Shift+Enter** adds a new line in the prompt, and **Escape** closes the panel without applying a pending answer. Only the selection and instruction are sent to the local model. A successful edit can be undone or redone and becomes public only when you choose **Publish**. AI block generation is not enabled yet.
+The unified Ask AI panel opens from the top AI button, **Edit with AI** in the floating toolbar, or **Generate with AI** in the **+** menu. When the model is ready, **Change** reopens the embedded catalog to switch models without losing the selected context, draft, or insertion anchor. Select text and choose **Edit with AI**, or choose **Generate with AI** in the **+** menu to insert new Markdown blocks after that block. Enter an instruction and press **Enter** or **Send**. **Shift+Enter** adds a new line; the close button or **Escape** closes the panel without applying a pending answer. The token counter adjusts to the model and selection, leaving room for a response. Each operation is independent: only the instruction and, for editing, the selected Markdown are passed to the local model. AI changes can be undone or redone and become public only when you choose **Publish**.
 
 ## Quick start with Docker Compose
 
@@ -52,6 +49,7 @@ Install Docker with Compose v2 and use a browser with Web Locks support. The loc
 | `MARKLETTO_PUBLIC_ORIGIN` | Exact public HTTPS origin, with no path. Used for browser writes, permanent links, and cards. Change it with the hostname or external port. |
 | `MARKLETTO_HTTPS_PORT`, `MARKLETTO_TLS_DIR` | Loopback HTTPS port (default `8000`) and local directory containing `cert.pem` and `key.pem` (default `./certs`). |
 | `MARKLETTO_MEDIA_DIR` | Local upload directory for runs outside Compose. Compose uses its `media` volume at `/data/media`. |
+| `TITLE_MAX_LENGTH`, `AUTHOR_NAME_MAX_LENGTH` | Maximum title and author name lengths, default `100` and `50`; applied to both the editor fields and server validation. Existing saved articles are not truncated. |
 
 ## Update and back up
 

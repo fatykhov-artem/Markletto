@@ -1,4 +1,5 @@
-import {dispatchBlockChange, insertBlock, moveBlock} from "./blocks.mjs";
+import {appendBlock, dispatchBlockChange, insertBlock, moveBlock, removeBlock} from "./blocks.mjs";
+import {isMobileView} from "./mobile.mjs";
 
 export function edgeVelocity(y, height) {
     if (y < 0 || y > height || height <= 0) return 0;
@@ -19,18 +20,24 @@ export function findDropSlot(count, rectAt, y) {
     return start;
 }
 
-export function mountBlockControls(view, shell, showMovingBlock, openSelectedImage) {
+export function mountBlockControls(view, shell, showMovingBlock, openSelectedImage, generate) {
     const page = shell.ownerDocument;
     const win = page.defaultView;
     const handles = shell.querySelector(".block-controls");
     const add = handles.querySelector("[data-add-block]");
+    const mobileAdd = page.querySelector("[data-mobile-add-block]");
     const grip = handles.querySelector("[data-drag-block]");
+    const remove = handles.querySelector("[data-delete-block]");
     const menu = shell.querySelector(".add-menu");
+    const backdrop = shell.querySelector("[data-add-menu-backdrop]");
     const indicator = shell.querySelector(".block-drop-indicator");
-    const entries = Array.from(menu.querySelectorAll("button[data-block-kind]:not(:disabled)"));
+    const entries = () => [...menu.querySelectorAll("button:not(:disabled)")];
+    const mobile = () => isMobileView(win);
     let hovered = null;
     let displayed = null;
     let menuAnchor = null;
+    let menuTrigger = add;
+    let lastActiveIndex = null;
     let drag = null;
     let frame = null;
     let previousFrame = null;
@@ -45,11 +52,36 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         return block ? Array.prototype.indexOf.call(view.dom.children, block) : -1;
     }
 
+    function topIndexAt(position) {
+        let found = -1;
+        let last = 0;
+        view.state.doc.forEach((node, offset, index) => {
+            last = index;
+            if (position >= offset && position < offset + node.nodeSize) found = index;
+        });
+        return found >= 0 ? found : Math.max(0, last);
+    }
+
     function activeBlock() {
         if (!view.hasFocus()) return null;
         const selection = view.state.selection;
-        const pos = selection.node ? selection.$from : selection.$head;
-        return view.dom.children[pos.index(0)] || null;
+        if (selection.node) {
+            const index = topIndexAt(selection.from);
+            return view.dom.children[index] || null;
+        }
+        const pos = selection.$head;
+        return (pos.depth ? view.dom.children[pos.index(0)] : view.dom.children[topIndexAt(selection.head)]) || null;
+    }
+
+    function mobileBlock() {
+        if (menuAnchor) return null;
+        if (view.hasFocus()) {
+            const block = activeBlock();
+            if (block) lastActiveIndex = blockIndex(block);
+            return block;
+        }
+        if (handles.contains(page.activeElement) && topBlock(displayed)) return topBlock(displayed);
+        return null;
     }
 
     function targetBlock() {
@@ -59,7 +91,19 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
             (handles.contains(page.activeElement) && topBlock(displayed)) || null;
     }
 
+    function setExpanded(expanded) {
+        for (const trigger of [add, mobileAdd]) {
+            if (trigger) trigger.setAttribute("aria-expanded", String(expanded));
+        }
+    }
+
     function placeMenu() {
+        if (mobile()) {
+            menu.style.removeProperty("top");
+            menu.style.removeProperty("left");
+            menu.style.removeProperty("max-height");
+            return;
+        }
         const margin = 12;
         const {clientWidth, clientHeight} = page.documentElement;
         const anchor = handles.getBoundingClientRect();
@@ -80,7 +124,11 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     function updateHandles() {
         if (menuAnchor && menuAnchor.doc !== view.state.doc) closeMenu(false);
         if (drag && drag.doc !== view.state.doc) finishDrag(false);
-        const block = targetBlock();
+        if (view.hasFocus()) {
+            const block = activeBlock();
+            if (block) lastActiveIndex = blockIndex(block);
+        }
+        const block = mobile() ? mobileBlock() : targetBlock();
         displayed = block;
         handles.hidden = !block;
         if (!handles.hidden) {
@@ -89,37 +137,79 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
             const offset = block.tagName === "HR" ? rect.height / 2 : 0;
             handles.style.top = `${rect.top + offset - shell.getBoundingClientRect().top}px`;
         }
+        if (backdrop) backdrop.hidden = !menuAnchor || !mobile();
         if (menuAnchor) placeMenu();
     }
 
     function closeMenu(restoreFocus) {
         if (!menuAnchor) return;
-        if (restoreFocus) hovered = view.dom.children[menuAnchor.index] || null;
+        if (restoreFocus && !mobile()) hovered = view.dom.children[menuAnchor.index] || null;
         menuAnchor = null;
         menu.hidden = true;
-        add.setAttribute("aria-expanded", "false");
-        if (restoreFocus) add.focus({preventScroll: true});
+        if (backdrop) backdrop.hidden = true;
+        setExpanded(false);
+        if (restoreFocus) menuTrigger?.focus({preventScroll: true});
     }
 
-    add.addEventListener("click", () => {
+    function openMenu(trigger, fromKeyboard = false) {
         if (menuAnchor) {
             closeMenu(true);
             return;
         }
-        const index = blockIndex(targetBlock());
+        const isMobile = mobile();
+        const active = lastActiveIndex !== null && lastActiveIndex >= 0 &&
+            lastActiveIndex < view.state.doc.childCount;
+        const index = isMobile ? (active ? lastActiveIndex : view.state.doc.childCount - 1) : blockIndex(targetBlock());
         if (index < 0 || index >= view.state.doc.childCount) return;
-        menuAnchor = {index, doc: view.state.doc};
+        menuTrigger = trigger;
+        menuAnchor = {index, doc: view.state.doc, append: isMobile && !active};
         menu.hidden = false;
-        add.setAttribute("aria-expanded", "true");
+        setExpanded(true);
+        if (backdrop) backdrop.hidden = !mobile();
         updateHandles();
         menu.scrollTop = 0;
-        entries[0].focus({preventScroll: true});
+        if (fromKeyboard) entries()[0]?.focus({preventScroll: true});
+        else menu.focus({preventScroll: true});
+    }
+
+    menu.tabIndex = -1;
+    for (const trigger of [add, mobileAdd]) {
+        if (!trigger) continue;
+        let keyboardActivation = false;
+        trigger.addEventListener("keydown", event => {
+            if (event.key === "Enter" || event.key === " ") keyboardActivation = true;
+        });
+        trigger.addEventListener("blur", () => { keyboardActivation = false; });
+        trigger.addEventListener("click", event => {
+            const fromKeyboard = keyboardActivation || (event.detail === 0 && event.pointerType === "");
+            keyboardActivation = false;
+            openMenu(trigger, fromKeyboard);
+        });
+    }
+
+    menu.addEventListener("pointermove", event => {
+        if (event.pointerType === "touch") return;
+        const item = event.target.closest?.("button");
+        if (item && item === page.activeElement) menu.focus({preventScroll: true});
     });
 
     menu.addEventListener("click", event => {
-        const choice = event.target.closest("button[data-block-kind]");
+        const choice = event.target.closest("button[data-block-kind], button[data-ai-generate]");
         if (!menuAnchor || !choice || choice.disabled) return;
-        const tr = insertBlock(view.state, menuAnchor.index, choice.dataset.blockKind);
+        if (choice.hasAttribute("data-ai-generate")) {
+            const rect = choice.getBoundingClientRect();
+            let at = view.state.doc.content.size;
+            if (!menuAnchor.append) {
+                at = 0;
+                for (let i = 0; i <= menuAnchor.index; ++i) at += view.state.doc.child(i).nodeSize;
+            }
+            closeMenu(false);
+            generate?.(at, rect);
+            return;
+        }
+        const tr = menuAnchor.append
+            ? appendBlock(view.state, choice.dataset.blockKind)
+            : insertBlock(view.state, menuAnchor.index, choice.dataset.blockKind);
         closeMenu(false);
         hovered = null;
         dispatchBlockChange(view, tr);
@@ -129,8 +219,9 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     });
 
     menu.addEventListener("keydown", event => {
-        const index = entries.indexOf(page.activeElement);
-        const last = entries.length - 1;
+        const choices = entries();
+        const index = choices.indexOf(page.activeElement);
+        const last = choices.length - 1;
         const next = ({
             Home: 0, End: last,
             ArrowUp: index <= 0 ? last : index - 1,
@@ -138,26 +229,75 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         })[event.key];
         if (Number.isInteger(next)) {
             event.preventDefault();
-            entries[next].focus({preventScroll: true});
-            entries[next].scrollIntoView({block: "nearest"});
+            choices[next].focus({preventScroll: true});
+            choices[next].scrollIntoView({block: "nearest"});
         } else if (event.key === "Tab") {
             closeMenu(true);
         }
     });
 
-    shell.addEventListener("pointerover", event => {
-        if (handles.contains(event.target) || menu.contains(event.target) || drag || menuAnchor) return;
-        hovered = topBlock(event.target);
+    const stopBackdropScroll = event => event.preventDefault();
+    backdrop?.addEventListener("wheel", stopBackdropScroll, {passive: false});
+    backdrop?.addEventListener("touchmove", stopBackdropScroll, {passive: false});
+    backdrop?.addEventListener("click", () => {
+        if (!menuAnchor) return;
+        closeMenu(true);
         updateHandles();
     });
-    shell.addEventListener("pointerleave", () => {
+
+    function hoverBlockAt(x, y) {
+        const shellRect = shell.getBoundingClientRect();
+        const gutter = parseFloat(win.getComputedStyle(shell).getPropertyValue("--block-gutter")) || 54;
+        if (x < shellRect.left - gutter || x > shellRect.right + 1) return null;
+        const blocks = [...view.dom.children];
+        if (!blocks.length) return null;
+        const rects = blocks.map(block => block.getBoundingClientRect());
+        const pad = 6;
+        if (y < rects[0].top - pad || y > rects[rects.length - 1].bottom + pad) return null;
+        for (let i = 0; i < rects.length; ++i) {
+            const top = i === 0 ? rects[i].top - pad : (rects[i - 1].bottom + rects[i].top) / 2;
+            const bottom = i === rects.length - 1 ? rects[i].bottom + pad :
+                (rects[i].bottom + rects[i + 1].top) / 2;
+            if (y >= top && y <= bottom) return blocks[i];
+        }
+        return null;
+    }
+
+    function updateHover(event) {
+        if (mobile() || drag || menuAnchor) return;
+        if (handles.contains(event.target) || menu.contains(event.target)) return;
+        if (hovered && !handles.hidden) {
+            const rect = handles.getBoundingClientRect();
+            if (event.clientX >= rect.left && event.clientX <= rect.right &&
+                event.clientY >= rect.top && event.clientY <= rect.bottom) return;
+        }
+        const next = hoverBlockAt(event.clientX, event.clientY);
+        if (next === hovered) return;
+        hovered = next;
+        updateHandles();
+    }
+
+    page.addEventListener("pointermove", updateHover, {passive: true});
+    shell.addEventListener("pointerover", updateHover);
+    page.documentElement.addEventListener("pointerleave", () => {
+        if (mobile() || drag) return;
         hovered = null;
         updateHandles();
     });
     shell.addEventListener("focusin", updateHandles);
     shell.addEventListener("focusout", () => queueMicrotask(updateHandles));
+    page.addEventListener("focusin", event => {
+        if (event.target?.id === "draft-title" || event.target?.id === "author-name") lastActiveIndex = null;
+    });
     page.addEventListener("pointerdown", event => {
-        if (!handles.contains(event.target) && !menu.contains(event.target)) {
+        if (event.target === backdrop && menuAnchor) {
+            event.preventDefault();
+            closeMenu(true);
+            updateHandles();
+            return;
+        }
+        if (!handles.contains(event.target) && !menu.contains(event.target) &&
+            !mobileAdd?.contains(event.target)) {
             closeMenu(false);
             updateHandles();
         }
@@ -170,6 +310,23 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         else closeMenu(true);
         updateHandles();
     }, true);
+
+    handles.addEventListener("mousedown", event => {
+        if (event.target.closest("button")) event.preventDefault();
+    });
+    remove?.addEventListener("click", () => {
+        if (!mobile()) return;
+        const block = topBlock(displayed);
+        const index = blockIndex(block);
+        if (index < 0) return;
+        const tr = removeBlock(view.state, index);
+        if (!tr) return;
+        closeMenu(false);
+        displayed = null;
+        dispatchBlockChange(view, tr);
+        view.focus();
+        updateHandles();
+    });
 
     function updateDrop() {
         if (!drag?.started) return;

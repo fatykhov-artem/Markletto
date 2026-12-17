@@ -17,6 +17,8 @@ def default_editor_settings(monkeypatch):
     monkeypatch.setenv("AI_ENABLED", "true")
     monkeypatch.setenv("DEFAULT_THEME", "dark")
     monkeypatch.setenv("THEME_SWITCHER_ENABLED", "true")
+    monkeypatch.setenv("TITLE_MAX_LENGTH", "100")
+    monkeypatch.setenv("AUTHOR_NAME_MAX_LENGTH", "50")
 
 
 @pytest.fixture

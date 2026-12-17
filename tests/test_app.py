@@ -34,7 +34,11 @@ async def test_home_renders_markletto_without_database(client):
     assert "<title>Markletto</title>" in response.text
     assert 'type="hidden" id="content" name="content"' in response.text
     article_form = re.search(r'<form id="draft-editor"[\s\S]*?</form>', response.text)[0]
-    assert 'id="visual-editor"' in article_form and "<textarea" not in article_form
+    assert 'id="visual-editor"' in article_form
+    assert re.search(r'<textarea id="draft-title"[^>]*maxlength="100"[^>]*>', article_form)
+    assert re.search(r'<textarea id="author-name"[^>]*maxlength="50"[^>]*>', article_form)
+    assert len(re.findall(r"<textarea\b", article_form)) == 2
+    assert 'type="hidden" id="content" name="content"' in article_form
     assert re.findall(r'<button type="submit"[^>]*>(.*?)</button>', response.text) == ["Publish"]
     assert "Save draft" not in response.text
     assert "My drafts" not in response.text
@@ -48,13 +52,14 @@ async def test_home_renders_markletto_without_database(client):
 @pytest.mark.anyio
 async def test_editor_keeps_only_the_three_primary_controls(client):
     page = await client.get("/")
-    assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', page.text) == [
+    controls = re.search(r'<div class="control-row">[\s\S]*?</div>', page.text)[0]
+    assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', controls) == [
         "publish-button", "editor-ai", "editor-theme",
     ]
     for obsolete in (
         "Article tools", "Preview", "New article", "Copy link",
         'id="draft-preview"', "data-preview-url",
-        "data-image-upload-path", "js/article.js",
+        "data-image-upload-path", "js/article.js", 'id="ai-prompt"',
     ):
         assert obsolete not in page.text
 
@@ -62,9 +67,12 @@ async def test_editor_keeps_only_the_three_primary_controls(client):
 @pytest.mark.anyio
 async def test_local_ai_worker_is_served_with_a_separate_policy(client):
     page = await client.get("/")
-    assert 'id="model-dialog"' in page.text and "Create local magic" in page.text
-    assert 'data-worker-url="/static/editor/local-ai-worker.js"' in page.text
-    assert page.text.count("<details ") == 1
+    assert 'id="ask-ai"' in page.text and 'data-worker-url="/static/editor/local-ai-worker.js"' in page.text
+    assert 'id="model-dialog"' not in page.text and "Create local magic" not in page.text
+    assert re.search(r'<section\b[^>]*id="picker"[^>]*hidden', page.text)
+    assert re.search(r'<div\b[^>]*id="model-list"[^>]*role="radiogroup"', page.text)
+    assert 'id="install" disabled>Install</button>' in page.text
+    assert 'id="cancel-change" hidden>Cancel</button>' in page.text
     assert "wasm-unsafe-eval" not in page.headers["content-security-policy"]
     assert "huggingface.co" not in page.headers["content-security-policy"]
     worker = await client.get("/static/editor/local-ai-worker.js")
@@ -89,8 +97,12 @@ async def test_editor_mounts_inline_upload_and_hidden_format_toolbar(client):
     assert 'role="toolbar" aria-label="Text formatting" hidden' in page.text
     assert re.findall(r'data-mark="([^"]+)"', page.text) == ["strong", "em", "strike", "link", "code"]
     gate = re.search(r'<button\b[^>]*data-ai-edit[^>]*>', page.text)[0]
-    assert all(attribute in gate for attribute in ('aria-label="Edit with AI"', 'aria-controls="ai-prompt"', "disabled"))
-    assert 'id="ai-prompt" aria-labelledby="ai-prompt-title" hidden' in page.text
+    assert all(attribute in gate for attribute in ('aria-label="Edit with AI"', 'aria-controls="ask-ai"', "disabled"))
+    assert re.search(r'<section id="ask-ai" class="ask-ai"[^>]*role="dialog"[^>]*aria-labelledby="ai-title"[^>]*hidden', page.text)
+    assert 'id="ai-backdrop"' in page.text and "data-prompt-backdrop" in page.text
+    for part in ("Ask AI", 'id="model-name"', 'id="change-model"', 'id="clear"', 'id="close"',
+                 'id="context"', 'id="history"', 'id="prompt"', 'id="send"'):
+        assert part in page.text
 
 
 @pytest.mark.anyio
@@ -106,6 +118,28 @@ async def test_editor_block_menu_matches_handoff_and_keeps_ai_inactive(client):
 
 
 @pytest.mark.anyio
+async def test_editor_exposes_mobile_controls_and_modals_without_duplicate_ids(client):
+    page = await client.get("/")
+    assert 'viewport-fit=cover' in page.text
+    assert 'data-mobile-add-block' in page.text
+    assert 'data-delete-block' in page.text and 'aria-label="Delete block"' in page.text
+    assert 'data-cancel-link' in page.text
+    assert 'data-add-menu-backdrop' in page.text and 'data-prompt-backdrop' in page.text
+    controls = re.search(r'<div class="control-row">[\s\S]*?</div>', page.text)[0]
+    assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', controls) == [
+        "publish-button", "editor-ai", "editor-theme",
+    ]
+    mobile_add = re.search(r'<button\b[^>]*data-mobile-add-block[^>]*>', page.text)[0]
+    assert all(attribute in mobile_add for attribute in (
+        'aria-label="Add block"', 'aria-haspopup="menu"',
+        'aria-controls="editor-add-menu"', 'aria-expanded="false"',
+    ))
+    css = (await client.get("/static/css/design-system.css")).text
+    assert "@media (max-width: 768px)" in css
+    assert "--keyboard-offset" in css and "--mobile-bar-height" in css
+
+
+@pytest.mark.anyio
 async def test_home_references_served_static_assets(client):
     page = await client.get("/")
     assets = re.findall(r'(?:href|src)="([^"]+/static/[^"]+)"', page.text)
@@ -116,13 +150,12 @@ async def test_home_references_served_static_assets(client):
         "editor/visual-editor.css",
         "editor/visual-editor.js",
         "icons/markletto/ai-button.svg",
+        "icons/markletto/ai-small.svg",
         "icons/markletto/ai.svg",
         "icons/markletto/bold.svg",
         "icons/markletto/bullet-list.svg",
-        "icons/markletto/chevron-down.svg",
         "icons/markletto/close.svg",
         "icons/markletto/code.svg",
-        "icons/markletto/corner-down-left.svg",
         "icons/markletto/divider.svg",
         "icons/markletto/drag-handle.svg",
         "icons/markletto/heading-1.svg",
@@ -155,6 +188,11 @@ async def test_design_system_serves_local_fonts_icons_and_licenses(client):
     assert ".mk-ui" in css.text and '[data-theme="light"]' in css.text
     assert "color-scheme: dark" in css.text
     assert "fonts.googleapis" not in css.text and "@import" not in css.text
+    assert ".mk-ui .ask-ai" in css.text and "width: min(560px" in css.text and "position: fixed" in css.text
+    assert ".mk-ui .ask-ai .ai-change" in css.text and "color: var(--ai-text)" in css.text
+    assert '@media (max-width: 768px)' in css.text
+    assert 'data-state="loading"' in css.text and 'data-state="installing"' in css.text
+    assert 'data-state="error"' in css.text and 'data-state="generating"' in css.text
     urls = re.findall(r'url\("(\.\./fonts/[^"]+\.woff2)"\)', css.text)
     assert set(urls) == {
         f"../fonts/noto-sans/{subset}-{style}.woff2"
@@ -205,12 +243,15 @@ async def test_editor_appearance_follows_settings(monkeypatch, ai, switcher, the
                     assert worker.status_code == 404
     assert page.status_code == 200
     assert f'data-theme="{theme}"' in page.text
-    assert ('id="editor-ai"' in page.text) == (ai == "true")
+    assert 'id="editor-ai"' in page.text
+    ai_button = re.search(r'<button\b[^>]*id="editor-ai"[^>]*>', page.text)[0]
+    assert f'data-ai-state="{("idle" if ai == "true" else "disabled")}"' in ai_button
+    assert "disabled" in ai_button
     assert ("Generate with AI" in page.text) == (ai == "true")
-    assert ("Create local magic" in page.text) == (ai == "true")
+    assert ("Create local magic" not in page.text)
     assert ("data-worker-url" in page.text) == (ai == "true")
     assert ("Edit with AI" in page.text) == (ai == "true")
-    assert ('id="ai-prompt"' in page.text) == (ai == "true")
+    assert ('id="ask-ai"' in page.text) == (ai == "true")
     assert ('id="editor-theme"' in page.text) == (switcher == "true")
     assert ("js/editor-theme.js" in page.text) == (switcher == "true")
 
@@ -227,10 +268,29 @@ def test_settings_reject_unknown_editor_theme(monkeypatch):
 def test_editor_settings_have_documented_defaults(monkeypatch):
     from app.config import Settings
 
-    for key in ("AI_ENABLED", "DEFAULT_THEME", "THEME_SWITCHER_ENABLED"):
+    for key in ("AI_ENABLED", "DEFAULT_THEME", "THEME_SWITCHER_ENABLED",
+                "TITLE_MAX_LENGTH", "AUTHOR_NAME_MAX_LENGTH"):
         monkeypatch.delenv(key, raising=False)
     settings = Settings(database_url="postgresql+psycopg://127.0.0.1:1/unused", _env_file=None)
     assert (settings.ai_enabled, settings.default_theme, settings.theme_switcher_enabled) == (True, "dark", True)
+    assert (settings.title_max_length, settings.author_name_max_length) == (100, 50)
+
+
+@pytest.mark.anyio
+async def test_editor_field_limits_follow_settings(monkeypatch):
+    from app.main import create_app
+
+    monkeypatch.setenv("MARKLETTO_DATABASE_URL", "postgresql+psycopg://127.0.0.1:1/unused")
+    monkeypatch.setenv("TITLE_MAX_LENGTH", "123")
+    monkeypatch.setenv("AUTHOR_NAME_MAX_LENGTH", "45")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test",
+    ) as client:
+        page = await client.get("/")
+    assert page.status_code == 200
+    title = re.search(r'<textarea id="draft-title"[^>]*>', page.text)[0]
+    author = re.search(r'<textarea id="author-name"[^>]*>', page.text)[0]
+    assert 'maxlength="123"' in title and 'maxlength="45"' in author
 
 
 @pytest.mark.anyio

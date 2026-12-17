@@ -60,8 +60,8 @@ def validate_text(value: str) -> str:
 
 DbText = Annotated[str, AfterValidator(validate_text)]
 MarkdownText = Annotated[DbText, Field(max_length=200_000)]
-TitleText = Annotated[DbText, Field(max_length=200)]
-BylineText = Annotated[DbText, Field(max_length=120)]
+TitleText = DbText
+BylineText = DbText
 
 
 class PreviewInput(BaseModel):
@@ -79,6 +79,13 @@ class DraftChanges(DraftInput):
     markdown: MarkdownText = ""
     title: TitleText = ""
     author_name: BylineText = ""
+
+
+def validate_article_limits(request: Request, data: DraftInput | DraftChanges) -> None:
+    limits = request.app.state.article_limits
+    for field in ("title", "author_name"):
+        if len(getattr(data, field)) > limits[field]:
+            raise HTTPException(422, "Invalid draft request", headers=PRIVATE)
 
 
 def owned_article(
@@ -140,6 +147,7 @@ def public_path(request: Request, public_id: UUID) -> str:
 def publish_new_article(
     request: Request, data: DraftInput, session: WriteSession, author_id: WriteAuthor
 ):
+    validate_article_limits(request, data)
     token = None
     if author_id is None:
         author_id, token = create_author(session)
@@ -160,6 +168,7 @@ def publish_new_article(
 def publish_saved_draft(
     request: Request, article_id: UUID, data: DraftChanges, session: WriteSession, author_id: WriteAuthor
 ):
+    validate_article_limits(request, data)
     article = owned_article(session, article_id, author_id, lock=True)
     changes = data.model_dump(exclude_unset=True)
     if article.status != "draft":
@@ -189,6 +198,7 @@ def find_public_article(session: Session, public_id: UUID, *, author_id: UUID | 
 
 @router.put("/articles/{public_id}", status_code=204)
 def republish_article(request: Request, public_id: UUID, data: DraftChanges, session: WriteSession, author_id: WriteAuthor):
+    validate_article_limits(request, data)
     if author_id is None:
         raise HTTPException(404, "Resource not found", headers=PRIVATE)
     article = find_public_article(session, public_id, author_id=author_id)

@@ -13,9 +13,22 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
     const formListeners = new Map();
     const windowListeners = new Map();
     const location = {protocol: "https:", href: origin + (articlePath || "/"), origin};
+    const createField = (value, maxLength) => {
+        const listeners = new Map();
+        return {
+            value, maxLength, style: {}, scrollHeight: 24, scrollTop: 12, selectionStart: value.length,
+            addEventListener(name, callback) { listeners.set(name, callback); },
+            setSelectionRange(start) { this.selectionStart = start; },
+            input(next) {
+                this.value = next;
+                this.selectionStart = next.length;
+                listeners.get("input")?.();
+            },
+        };
+    };
     const fields = {
-        title: {value: articlePath ? "Existing" : ""},
-        authorName: {value: articlePath ? "Author" : ""},
+        title: createField(articlePath ? "Existing" : "", 100),
+        authorName: createField(articlePath ? "Author" : "", 50),
         markdown: {value: articlePath ? "# Text" : ""},
     };
     const elements = {
@@ -57,8 +70,40 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         },
         status: () => elements["editor-status"].textContent,
         href: () => location.href,
+        fields,
+        input: (field, value) => fields[field].input(value),
+        resize: () => windowListeners.get("resize")?.(),
     };
 }
+
+test("title and author limits clamp input and resize textareas", () => {
+    const editor = openEditor({});
+    editor.input("title", "t".repeat(120));
+    assert.equal(editor.fields.title.value.length, 100);
+    assert.equal(editor.fields.title.scrollTop, 0);
+    assert.equal(editor.fields.authorName.value, "");
+    editor.input("authorName", "a".repeat(70));
+    assert.equal(editor.fields.authorName.value.length, 50);
+    assert.equal(editor.fields.authorName.scrollTop, 0);
+    editor.fields.title.scrollHeight = 72;
+    editor.input("title", "wrapped title ".repeat(10));
+    assert.equal(editor.fields.title.value.length, 100);
+    assert.equal(editor.fields.title.style.height, "72px");
+    editor.fields.authorName.scrollHeight = 44;
+    editor.input("authorName", "short");
+    assert.equal(editor.fields.authorName.style.height, "44px");
+    editor.input("title", "small");
+    assert.equal(editor.fields.title.style.height, "72px");
+    editor.fields.title.scrollHeight = 24;
+    editor.input("title", "");
+    assert.equal(editor.fields.title.style.height, "24px");
+    // A viewport/width change recalculates both heights without another input event.
+    editor.fields.title.scrollHeight = 96;
+    editor.fields.authorName.scrollHeight = 60;
+    editor.resize();
+    assert.equal(editor.fields.title.style.height, "96px");
+    assert.equal(editor.fields.authorName.style.height, "60px");
+});
 
 for (const articlePath of ["", publicPath]) {
     test(`changes and undo affect unload warning (${articlePath ? "existing" : "new"})`, () => {

@@ -39,6 +39,10 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Markletto", version=__version__, lifespan=lifespan)
     app.state.public_origin = str(settings.public_origin).rstrip("/")
     app.state.media_dir = settings.media_dir.resolve()
+    app.state.article_limits = {
+        "title": settings.title_max_length,
+        "author_name": settings.author_name_max_length,
+    }
     if app.state.media_dir.is_relative_to((APP_DIR / "static").resolve()):
         raise ValueError("MARKLETTO_MEDIA_DIR must be outside the static directory")
     app.include_router(author_router)
@@ -66,6 +70,8 @@ def create_app() -> FastAPI:
         editor_ai_enabled=settings.ai_enabled,
         editor_default_theme=settings.default_theme,
         editor_theme_switcher_enabled=settings.theme_switcher_enabled,
+        title_max_length=settings.title_max_length,
+        author_name_max_length=settings.author_name_max_length,
     )
 
     @app.get("/", response_class=HTMLResponse)

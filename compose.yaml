@@ -8,6 +8,8 @@ services:
       AI_ENABLED: "${AI_ENABLED:-true}"
       DEFAULT_THEME: "${DEFAULT_THEME:-dark}"
       THEME_SWITCHER_ENABLED: "${THEME_SWITCHER_ENABLED:-true}"
+      TITLE_MAX_LENGTH: "${TITLE_MAX_LENGTH:-100}"
+      AUTHOR_NAME_MAX_LENGTH: "${AUTHOR_NAME_MAX_LENGTH:-50}"
     depends_on:
       db:
         condition: service_healthy

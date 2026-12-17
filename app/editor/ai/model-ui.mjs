@@ -6,8 +6,12 @@ import {connectWorker} from "./worker-client.mjs";
 let localAI = null;
 export const getLocalAI = () => localAI;
 
-function bytesLabel(bytes) {
-    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${Math.round(bytes / 1e6)} MB`;
+export function aiButtonState(state) {
+    if (!state) return "idle";
+    if (state.ready) return "ready";
+    if (state.phase === "downloading" || state.phase === "initializing") return "loading";
+    if (state.phase === "error") return "error";
+    return "idle";
 }
 
 export async function assertWebGPU(window, model) {
@@ -20,24 +24,29 @@ export async function assertWebGPU(window, model) {
     if (model.f16 && !adapter.features.has("shader-f16")) {
         throw new ModelCompatibilityError("This model requires WebGPU shader-f16 support.");
     }
+    if (model.features?.some(feature => !adapter.features.has(feature))) {
+        throw new ModelCompatibilityError("This model requires WebGPU features not supported by this device.");
+    }
+    // TVM bundled with WebLLM 0.2.89 requests either 1 GiB or its 128 MiB
+    // fallback, not the adapter's intermediate limit.
+    const binding = adapter.limits?.maxStorageBufferBindingSize ?? 0;
+    const effectiveBinding = binding >= 2 ** 30 ? 2 ** 30 : Math.min(binding, 2 ** 27);
+    if (model.bufferBytes && effectiveBinding < model.bufferBytes) {
+        throw new ModelCompatibilityError("This GPU does not support the buffer size required by this model.");
+    }
 }
 
 export function mountLocalAI(page) {
     const openButton = page.getElementById("editor-ai");
-    const dialog = page.getElementById("model-dialog");
-    if (!openButton || !dialog || typeof dialog.showModal !== "function") return;
+    const askPanel = page.getElementById("ask-ai");
+    if (!openButton || !askPanel) return;
     const win = page.defaultView;
-    const panel = page.getElementById("editor-ai-status");
-    const picker = dialog.querySelector(".model-picker");
-    const trigger = picker.querySelector("summary");
-    const label = dialog.querySelector("[data-model-label]");
-    const list = dialog.querySelector(".model-options");
-    const save = dialog.querySelector("[data-save-model]");
-    const retry = panel.querySelector("[data-ai-retry]");
-    const message = panel.querySelector("[data-ai-status-text]");
-    const percent = panel.querySelector("[data-ai-percent]");
-    const track = panel.querySelector("[data-ai-progress]");
-    const progressValue = track.firstElementChild;
+    const statusPanel = page.getElementById("editor-ai-status");
+    const retry = statusPanel?.querySelector("[data-ai-retry]");
+    const message = statusPanel?.querySelector("[data-ai-status-text]");
+    const percent = statusPanel?.querySelector("[data-ai-percent]");
+    const track = statusPanel?.querySelector("[data-ai-progress]");
+    const progressValue = track?.firstElementChild;
     const featureGates = page.querySelectorAll("[data-local-ai-gate]");
     let storage;
     try { storage = win.localStorage; } catch { /* Allow restricted storage mode. */ }
@@ -45,100 +54,41 @@ export function mountLocalAI(page) {
         models, storage,
         checkCompatibility: model => assertWebGPU(win, model),
         checkCache: id => hasCachedModel(win.caches, id),
-        createRuntime: onFatal => connectWorker(new win.Worker(dialog.dataset.workerUrl, {type: "module"}), onFatal),
+        createRuntime: onFatal => connectWorker(new win.Worker(askPanel.dataset.workerUrl, {type: "module"}), onFatal),
     });
-
-    let draft;
-    let cacheCheck = 0;
-    const options = new Map();
-    for (const model of models) {
-        const button = page.createElement("button");
-        button.type = "button";
-        button.className = "model-option";
-        const name = page.createElement("span");
-        name.className = "model-name";
-        name.textContent = model.name;
-        const info = page.createElement("span");
-        info.className = "model-meta";
-        const downloaded = page.createElement("span");
-        downloaded.className = "model-downloaded";
-        downloaded.textContent = "Downloaded";
-        downloaded.hidden = true;
-        const size = page.createElement("span");
-        size.className = "model-size";
-        size.textContent = bytesLabel(model.bytes);
-        info.append(downloaded, size);
-        button.append(name, info);
-        list.append(button);
-        options.set(model.id, {button, downloaded});
-        button.addEventListener("click", () => {
-            choose(model.id);
-            picker.open = false;
-            trigger.focus();
-        });
-    }
-
-    function choose(id) {
-        draft = id;
-        label.textContent = models.find(model => model.id === id).name;
-        for (const [option, {button}] of options) {
-            button.classList.toggle("is-selected", id === option);
-            button.setAttribute("aria-pressed", String(id === option));
-        }
-    }
-
-    async function refreshCache() {
-        const check = ++cacheCheck;
-        const downloaded = await localAI.cachedModels();
-        if (check !== cacheCheck || !dialog.open) return;
-        for (const [id, badge] of options) badge.downloaded.hidden = !downloaded.includes(id);
-    }
-
-    function open() {
-        if (dialog.open) return;
-        choose(localAI.state.selected);
-        picker.open = false;
-        for (const option of options.values()) option.downloaded.hidden = true;
-        dialog.showModal();
-        trigger.focus();
-        refreshCache();
-    }
 
     localAI.subscribe(state => {
         const loading = state.phase === "downloading" || state.phase === "initializing";
-        save.disabled = loading;
-        panel.hidden = state.phase === "idle";
-        panel.dataset.state = state.phase;
-        panel.classList.toggle("is-ready", state.ready);
-        panel.classList.toggle("is-error", state.phase === "error");
-        retry.hidden = state.phase !== "error";
-        track.hidden = state.phase !== "downloading";
+        openButton.dataset.aiState = aiButtonState(state);
+        if (statusPanel) {
+            statusPanel.hidden = !loading && state.phase !== "error";
+            statusPanel.dataset.state = state.phase;
+            statusPanel.classList.toggle("is-error", state.phase === "error");
+            if (retry) retry.hidden = state.phase !== "error";
+            if (track) track.hidden = state.phase !== "downloading";
+        }
         const value = state.progress === null ? null : Math.floor(state.progress * 100);
-        progressValue.style.width = `${value ?? 0}%`;
-        percent.textContent = value === null ? "" : `${value}%`;
-        if (value === null) track.removeAttribute("aria-valuenow");
-        else track.setAttribute("aria-valuenow", String(value));
+        if (progressValue) progressValue.style.width = `${value ?? 0}%`;
+        if (percent) percent.textContent = value === null ? "" : `${value}%`;
+        if (track) {
+            if (value === null) track.removeAttribute("aria-valuenow");
+            else track.setAttribute("aria-valuenow", String(value));
+        }
         const text = ({
             downloading: "Download model...",
             initializing: "Initializing model...",
-            ready: "Model ready",
             error: state.error,
         })[state.phase] ?? "";
-        if (message.textContent !== text) message.textContent = text;
+        if (message && message.textContent !== text) message.textContent = text;
         for (const gate of featureGates) gate.dataset.modelReady = String(state.ready);
-        if ((state.ready || state.phase === "error") && dialog.open) refreshCache();
     });
 
+    const openPanel = () => {
+        if (typeof localAI.openPanel === "function") localAI.openPanel();
+    };
+    localAI.openSettings = openPanel;
     openButton.disabled = false;
-    openButton.addEventListener("click", open);
-    retry.addEventListener("click", open);
-    for (const button of dialog.querySelectorAll("[data-close-model]")) {
-        button.addEventListener("click", () => dialog.close());
-    }
-    save.addEventListener("click", () => {
-        if (localAI.busy) return;
-        dialog.close();
-        void localAI.save(draft);
-    });
+    openButton.addEventListener("click", openPanel);
+    retry?.addEventListener("click", openPanel);
     return localAI;
 }

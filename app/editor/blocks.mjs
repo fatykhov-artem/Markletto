@@ -46,6 +46,29 @@ export function insertBlock(state, index, kind) {
     return selectBlock(state.tr.replaceWith(start, end, content), start).scrollIntoView();
 }
 
+export function appendBlock(state, kind) {
+    if (!Object.hasOwn(createBlock, kind)) return null;
+    const {doc} = state;
+    const last = doc.lastChild;
+    if (last.type === paragraph && isEmpty(last)) return insertBlock(state, doc.childCount - 1, kind);
+    const at = doc.content.size;
+    const block = createBlock[kind]();
+    const content = block.isAtom ? Fragment.fromArray([block, paragraph.create()]) : block;
+    return selectBlock(state.tr.insert(at, content), at).scrollIntoView();
+}
+
+export function removeBlock(state, index) {
+    const {doc} = state;
+    if (!Number.isInteger(index) || index < 0 || index >= doc.childCount) return null;
+    const at = doc.resolve(0).posAtIndex(index);
+    const end = at + doc.child(index).nodeSize;
+    const tr = doc.childCount === 1
+        ? state.tr.replaceWith(at, end, paragraph.create())
+        : state.tr.delete(at, end);
+    const near = Math.min(at, tr.doc.content.size);
+    return tr.setSelection(Selection.near(tr.doc.resolve(near), index < doc.childCount - 1 ? 1 : -1)).scrollIntoView();
+}
+
 export function moveBlock(state, fromIndex, slot) {
     const {doc} = state;
     if (!Number.isInteger(fromIndex) || !Number.isInteger(slot) ||

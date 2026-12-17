@@ -14,20 +14,26 @@
           data-article-path="{{ article_path or '' }}"
           data-new-article="{{ 'false' if draft else 'true' }}">
         <header class="article-header">
-            <input id="draft-title" name="title" maxlength="200" class="article-title title-input"
-                   aria-label="Article title" placeholder="Title" value="{{ draft.title if draft else '' }}">
-            <input id="author-name" name="author_name" maxlength="120" class="author author-input"
-                   aria-label="Author name" placeholder="Your name" value="{{ draft.author_name if draft else '' }}">
+            <textarea id="draft-title" name="title" rows="1" maxlength="{{ title_max_length }}"
+                      class="article-title title-input" aria-label="Article title"
+                      placeholder="Title">{{ draft.title if draft else '' }}</textarea>
+            <textarea id="author-name" name="author_name" rows="1" maxlength="{{ author_name_max_length }}"
+                      class="author author-input" aria-label="Author name"
+                      placeholder="Your name">{{ draft.author_name if draft else '' }}</textarea>
         </header>
         <div class="editor-top-controls">
             <div class="control-row">
+                <button type="button" class="control mobile-only" data-mobile-add-block aria-label="Add block"
+                        aria-haspopup="menu" aria-controls="editor-add-menu" aria-expanded="false">
+                    <img alt="" width="16" height="16" src="{{ url_for('static', path='/icons/markletto/plus.svg') }}">
+                </button>
                 <button type="submit" id="publish-button" class="control publish" disabled>Publish</button>
-                {% if editor_ai_enabled %}
-                <button type="button" id="editor-ai" class="control ai-toggle" disabled
-                        aria-label="Local AI settings" aria-haspopup="dialog" aria-controls="model-dialog">
+                <button type="button" id="editor-ai" class="control ai-toggle"
+                        data-ai-state="{{ 'idle' if editor_ai_enabled else 'disabled' }}" disabled
+                        aria-label="Ask AI"{% if editor_ai_enabled %}
+                        aria-haspopup="dialog" aria-controls="ask-ai"{% endif %}>
                     <img alt="" width="50" height="40" src="{{ url_for('static', path='/icons/markletto/ai-button.svg') }}">
                 </button>
-                {% endif %}
                 {% if editor_theme_switcher_enabled %}
                 <button type="button" id="editor-theme" class="control theme-toggle"
                         aria-label="Light theme" aria-pressed="{{ 'true' if editor_default_theme == 'light' else 'false' }}">
@@ -64,7 +70,11 @@
                         aria-label="Drag block">
                     <img alt="" src="{{ url_for('static', path='/icons/markletto/drag-handle.svg') }}">
                 </button>
+                <button type="button" class="icon-plain mobile-only" data-delete-block aria-label="Delete block">
+                    <img alt="" src="{{ url_for('static', path='/icons/markletto/close.svg') }}">
+                </button>
             </div>
+            <div class="editor-modal-backdrop" data-add-menu-backdrop hidden></div>
             <div class="menu add-menu" id="editor-add-menu" role="menu" aria-label="Add block" hidden>
                 {% for kind, glyph, label in [
                     ("text", "paragraph", "Text"), ("heading-1", "heading-1", "Heading 1"),
@@ -81,8 +91,10 @@
                 {% endfor %}
                 {% if editor_ai_enabled %}
                 <hr class="menu-separator" role="separator">
-                <button class="menu-item magic-item" type="button" role="menuitem" tabindex="-1" data-local-ai-gate disabled>
-                    <img alt="" src="{{ url_for('static', path='/icons/markletto/ai.svg') }}">
+                <button class="menu-item magic-item" type="button" role="menuitem" tabindex="-1" data-local-ai-gate data-ai-generate disabled>
+                    <span class="menu-glyph" aria-hidden="true">
+                        <img alt="" src="{{ url_for('static', path='/icons/markletto/ai-small.svg') }}">
+                    </span>
                     <span class="magic-label">Generate with AI</span>
                 </button>
                 {% endif %}
@@ -112,14 +124,15 @@
                 {% if editor_ai_enabled %}
                 <span class="toolbar-separator" aria-hidden="true"></span>
                 <button class="format-button magic" type="button" data-local-ai-gate data-ai-edit aria-label="Edit with AI"
-                        aria-controls="ai-prompt" aria-expanded="false" disabled>
-                    <img alt="" src="{{ url_for('static', path='/icons/markletto/ai.svg') }}">
+                        aria-controls="ask-ai" aria-expanded="false" disabled>
+                    <img alt="" src="{{ url_for('static', path='/icons/markletto/ai-small.svg') }}">
                 </button>
                 {% endif %}
                 <div class="editor-link" id="editor-link" data-link-editor hidden>
                     <input type="text" inputmode="url" aria-label="Link URL" placeholder="https://" autocomplete="off">
                     <button class="format-button" type="button" data-apply-link>Apply</button>
                     <button class="format-button" type="button" data-remove-link>Remove link</button>
+                    <button class="format-button mobile-only" type="button" data-cancel-link>Cancel</button>
                 </div>
                 <span class="editor-format-status" data-format-status role="status"></span>
             </div>
@@ -127,53 +140,66 @@
         <noscript><p>JavaScript is required to publish articles.</p></noscript>
     </form>
     {% if editor_ai_enabled %}
-    <section class="ai-prompt magic-border" id="ai-prompt" aria-labelledby="ai-prompt-title" hidden>
-        <header class="ai-prompt-head">
-            <img alt="" src="{{ url_for('static', path='/icons/markletto/ai.svg') }}">
-            <h2 id="ai-prompt-title">AI</h2>
-            <button type="button" class="icon-plain" aria-label="Close AI panel" data-close-prompt>
-                <img alt="" src="{{ url_for('static', path='/icons/markletto/close.svg') }}">
-            </button>
-        </header>
-        <form class="ai-prompt-form">
-            <textarea class="prompt-field" aria-label="AI prompt" placeholder="Describe what to do with the selected text..." required></textarea>
-            <div class="ai-prompt-actions">
-                <span class="prompt-hint">
-                    <img alt="" src="{{ url_for('static', path='/icons/markletto/corner-down-left.svg') }}">Enter to run
-                </span>
-                <button class="ai-send magic-border" type="submit" disabled>
-                    <img alt="" src="{{ url_for('static', path='/icons/markletto/send.svg') }}"><span>Generate</span>
+    <div id="ai-backdrop" class="ai-backdrop" data-prompt-backdrop hidden></div>
+    <section id="ask-ai" class="ask-ai" role="dialog" aria-labelledby="ai-title" data-state="empty"
+             data-worker-url="{{ url_for('ai_worker').path }}" hidden>
+        <header class="ai-header">
+            <div class="ai-heading">
+                <h2 id="ai-title"><img src="{{ url_for('static', path='/icons/markletto/ai.svg') }}" alt="">Ask AI</h2>
+                <div class="ai-model" id="model-label" data-status="idle">
+                    <span class="status-dot"></span>
+                    <span id="model-name"></span>
+                    <span id="model-status" class="model-status" hidden></span>
+                    <button type="button" class="ai-change" id="change-model">Change</button>
+                </div>
+            </div>
+            <div class="header-actions">
+                <button type="button" class="ai-clear" id="clear" title="Clear conversation and context">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/></svg><span>Clear</span>
+                </button>
+                <button type="button" class="ai-icon" id="close" aria-label="Close AI panel" title="Close (Esc)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
                 </button>
             </div>
-            <p class="ai-prompt-status" data-prompt-status role="status"></p>
-        </form>
-    </section>
-    <dialog class="dialog magic-border" id="model-dialog" aria-labelledby="model-title"
-            data-worker-url="{{ url_for('ai_worker').path }}">
-        <div class="dialog-body">
-            <div class="dialog-intro">
-                <header class="dialog-head">
-                    <span class="magic-icon"><img alt="" src="{{ url_for('static', path='/icons/markletto/ai.svg') }}"></span>
-                    <h2 class="dialog-title" id="model-title">Create local magic</h2>
-                    <button class="icon-plain" type="button" aria-label="Close dialog" data-close-model>
-                        <img alt="" src="{{ url_for('static', path='/icons/markletto/close.svg') }}">
-                    </button>
-                </header>
-                <p>Choose an AI model and let it help make your text perfect.</p>
+        </header>
+        <div class="ai-scroll">
+            <div class="ai-context" id="context" hidden>
+                <div class="context-heading">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21c3 0 7-2 7-9V5H2v8h5c0 3-1 5-4 6zm12 0c3 0 7-2 7-9V5h-8v8h5c0 3-1 5-4 6z"/></svg>
+                    Selected text
+                    <button type="button" id="remove-context" class="ai-icon mini" aria-label="Remove selected context">×</button>
+                </div>
+                <blockquote id="context-text"></blockquote>
             </div>
-            <details class="model-picker">
-                <summary aria-label="Local model" class="model-select model-trigger">
-                    <span data-model-label></span>
-                    <img alt="" src="{{ url_for('static', path='/icons/markletto/chevron-down.svg') }}">
-                </summary>
-                <div class="model-options" aria-label="Available models"></div>
-            </details>
-            <div class="dialog-actions">
-                <button class="dialog-action close" type="button" data-close-model>Close</button>
-                <button class="dialog-action" type="button" data-save-model>Save</button>
+            <div class="ai-history" id="history" role="log" aria-label="Conversation" aria-live="polite"></div>
+            <div class="ai-notice" id="notice" hidden>
+                <p id="notice-text"></p>
+                <div class="ai-progress" id="progress" role="progressbar" aria-label="Model loading"
+                     aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
             </div>
         </div>
-    </dialog>
+        <section class="ai-picker" id="picker" hidden aria-labelledby="picker-title">
+            <h3 id="picker-title">Choose a model</h3>
+            <div class="ai-model-list" id="model-list" role="radiogroup" aria-labelledby="picker-title"></div>
+            <div class="ai-picker-actions">
+                <button type="button" class="ai-cancel" id="cancel-change" hidden>Cancel</button>
+                <button type="button" class="ai-install" id="install" disabled>Install</button>
+            </div>
+        </section>
+        <div id="generating-label" class="ai-generating" role="status" hidden>Generating…</div>
+        <form class="ai-composer" id="composer">
+            <div class="ai-input-wrap">
+                <textarea id="prompt" rows="1" aria-label="AI prompt" placeholder="What would you like to write?"></textarea>
+                <button class="ai-submit" type="submit" id="send" aria-label="Send prompt" disabled>
+                    <img id="send-icon" src="{{ url_for('static', path='/icons/markletto/send.svg') }}" alt="">
+                </button>
+            </div>
+            <div class="composer-footer">
+                <span id="hint" data-prompt-counter>Runs locally in your browser</span>
+                <span id="shortcut">Enter to send</span>
+            </div>
+        </form>
+    </section>
     {% endif %}
 </main>
 {% endblock %}

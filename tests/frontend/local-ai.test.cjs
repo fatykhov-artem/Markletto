@@ -31,6 +31,16 @@ async function setup(overrides = {}) {
     return {service, storage, calls};
 }
 
+test("AI button state follows runtime WebLLM readiness and loading phases", async () => {
+    const {aiButtonState} = await import("../../app/editor/ai/model-ui.mjs");
+    assert.equal(aiButtonState({phase: "idle", ready: false, selected: "small"}), "idle");
+    assert.equal(aiButtonState({phase: "downloading", ready: false}), "loading");
+    assert.equal(aiButtonState({phase: "initializing", ready: false}), "loading");
+    assert.equal(aiButtonState({phase: "ready", ready: true}), "ready");
+    assert.equal(aiButtonState({phase: "error", ready: false}), "error");
+    assert.equal(aiButtonState(null), "idle");
+});
+
 test("saved selection does not start a worker, load a model, or enable generation", async () => {
     const {service, calls, storage} = await setup({saved: "large"});
     assert.equal(service.state.selected, "large");
@@ -154,6 +164,53 @@ test("ready becomes unavailable after a worker crash or GPU loss and Save can re
     await service.save("small");
     assert.equal(workers.length, 3);
     assert.equal(service.state.ready, true);
+});
+
+test("cancelling an active operation interrupts the worker and keeps the model ready", async () => {
+    let rejectOperation;
+    let interrupts = 0;
+    const {service, calls} = await setup({
+        runtime: {
+            operation: () => new Promise((_, reject) => { rejectOperation = reject; }),
+            interrupt: async () => {
+                interrupts++;
+                calls.push("interrupt");
+                rejectOperation(Object.assign(new Error("The model worker could not complete its operation."),
+                    {code: "cancelled"}));
+            },
+        },
+    });
+    await service.save("small");
+    assert.equal(await service.cancel(), false);
+    assert.equal(interrupts, 0);
+    const pending = service.generateOperation({mode: "generate", instruction: "Write"});
+    assert.equal(service.busy, true);
+    const rejection = assert.rejects(pending, error => error.code === "cancelled");
+    assert.equal(await service.cancel(), true);
+    await rejection;
+    assert.equal(interrupts, 1);
+    assert.equal(service.busy, false);
+    assert.equal(service.state.ready, true);
+    assert.equal(service.state.phase, "ready");
+    assert.equal(await service.cancel(), false);
+    assert.deepEqual(calls, ["worker", "load small", "interrupt"]);
+});
+
+test("connectWorker sends interrupt requests and resolves their reply", async () => {
+    const [{connectWorker}] = await Promise.all([import("../../app/editor/ai/worker-client.mjs")]);
+    const sent = [];
+    class Worker extends EventTarget {
+        postMessage({id, type}) {
+            sent.push(type);
+            queueMicrotask(() => this.dispatchEvent(new MessageEvent("message",
+                {data: {id, type: "result", value: type === "budget" ? {limit: 1} : undefined}})));
+        }
+        terminate() {}
+    }
+    const runtime = connectWorker(new Worker());
+    assert.equal(await runtime.interrupt(), undefined);
+    assert.deepEqual(await runtime.budget({mode: "generate", instruction: ""}), {limit: 1});
+    assert.deepEqual(sent, ["interrupt", "budget"]);
 });
 
 test("cache recovery evicts only the pinned artifact actually rejected by WebLLM", async () => {

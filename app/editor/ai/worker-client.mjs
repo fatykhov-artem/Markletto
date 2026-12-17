@@ -63,6 +63,9 @@ export function connectWorker(worker, onFatal = () => {}) {
         load: (id, progress) => call("load", [id], progress),
         unload: () => call("unload"),
         generate: (messages, options) => call("generate", [messages, options]),
+        budget: operation => call("budget", [operation]),
+        operation: operation => call("operation", [operation]),
+        interrupt: () => call("interrupt"),
         close,
     };
 }

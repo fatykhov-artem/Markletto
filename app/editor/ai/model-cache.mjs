@@ -5,7 +5,7 @@ export async function evictRejectedArtifact(caches, id, url) {
     if (!model || !caches) return false;
     const scope = url === model.library ? "wasm" :
         url === `${model.base}mlc-chat-config.json` ? "config" :
-        url === `${model.base}tokenizer.json` ? "model" : null;
+        Object.keys(model.integrity.tokenizer).some(file => url === `${model.base}${file}`) ? "model" : null;
     if (!scope) return false;
     return (await caches.open(`webllm/${scope}`)).delete(url);
 }
@@ -16,13 +16,15 @@ export async function hasCachedModel(caches, id) {
     const model = models.find(item => item.id === id);
     if (!model || !caches) return false;
     const match = (cache, url) => caches.match(url, {cacheName: `webllm/${cache}`});
-    const [manifest, config, tokenizer, wasm] = await Promise.all([
-        match("model", `${model.base}tensor-cache.json`),
+    const manifest = await match("model", `${model.base}tensor-cache.json`);
+    if (!manifest?.ok) return false;
+    const required = await Promise.all([
         match("config", `${model.base}mlc-chat-config.json`),
-        match("model", `${model.base}tokenizer.json`),
+        ...Object.keys(model.integrity.tokenizer).map(file => match("model", `${model.base}${file}`)),
         match("wasm", model.library),
+        ...(model.packageManifest ? [match("config", `${model.base}${model.packageManifest}`)] : []),
     ]);
-    if (![manifest, config, tokenizer, wasm].every(response => response?.ok)) return false;
+    if (!required.every(response => response?.ok)) return false;
     const {records} = await manifest.json();
     if (!Array.isArray(records) || records.length !== model.shards) return false;
     const shards = new Set(records.map(record => record?.dataPath));

@@ -2,6 +2,7 @@ import {Fragment} from "prosemirror-model";
 import {TextSelection} from "prosemirror-state";
 import {dispatchBlockChange} from "./blocks.mjs";
 import {markdownIt, parseMarkdown, safeLink, serializeMarkdown} from "./markdown.mjs";
+import {isMobileView, trapFocus} from "./mobile.mjs";
 
 const formats = new Set(["strong", "em", "strike", "link", "code"]);
 
@@ -87,13 +88,25 @@ export function mountFormatting(view, toolbar, promptPanel) {
     const linkEditor = toolbar.querySelector("[data-link-editor]");
     const input = linkEditor.querySelector("input");
     const removeLink = linkEditor.querySelector("[data-remove-link]");
+    const cancelLink = linkEditor.querySelector("[data-cancel-link]");
+    const linkHome = linkEditor.parentNode;
+    const linkNext = linkEditor.nextSibling;
+    const promptBackdrop = page.querySelector("[data-prompt-backdrop]");
+    const formLayer = page.getElementById("draft-editor");
     const feedback = toolbar.querySelector("[data-format-status]");
+    const mobile = () => isMobileView(win);
     let dismissed = null;
     let selecting = false;
     let linkTarget = null;
     let previousSelection = null;
+    let mobileBackdrop = null;
 
     function place() {
+        if (mobile()) {
+            toolbar.style.removeProperty("left");
+            toolbar.style.removeProperty("top");
+            return;
+        }
         const {from, to} = view.state.selection;
         const start = view.coordsAtPos(from, 1);
         const end = view.coordsAtPos(to, -1);
@@ -114,6 +127,35 @@ export function mountFormatting(view, toolbar, promptPanel) {
         linkEditor.hidden = true;
         linkButton.setAttribute("aria-expanded", "false");
         input.removeAttribute("aria-invalid");
+        if (linkEditor.dataset.mobileModal === "true") {
+            delete linkEditor.dataset.mobileModal;
+            linkEditor.removeAttribute("role");
+            linkEditor.removeAttribute("aria-modal");
+            linkEditor.removeAttribute("aria-label");
+            if (linkHome) {
+                linkHome.insertBefore(linkEditor, linkNext?.parentNode === linkHome ? linkNext : null);
+            }
+            mobileBackdrop?.remove();
+            mobileBackdrop = null;
+            if (formLayer) formLayer.inert = false;
+        }
+        toolbar.removeAttribute("data-link-open");
+    }
+
+    function openLinkModal() {
+        if (!mobile()) return;
+        linkEditor.dataset.mobileModal = "true";
+        linkEditor.setAttribute("role", "dialog");
+        linkEditor.setAttribute("aria-modal", "true");
+        linkEditor.setAttribute("aria-label", "Link");
+        mobileBackdrop = page.createElement("div");
+        mobileBackdrop.className = "editor-modal-backdrop";
+        const stopScroll = event => event.preventDefault();
+        mobileBackdrop.addEventListener("wheel", stopScroll, {passive: false});
+        mobileBackdrop.addEventListener("touchmove", stopScroll, {passive: false});
+        page.body.append(linkEditor, mobileBackdrop);
+        toolbar.setAttribute("data-link-open", "true");
+        if (formLayer) formLayer.inert = true;
     }
 
     function update(tr) {
@@ -137,8 +179,12 @@ export function mountFormatting(view, toolbar, promptPanel) {
         if (previousSelection && !previousSelection.eq(selection)) feedback.textContent = "";
         previousSelection = selection;
         const parts = selectedText(view.state);
-        const ownsFocus = toolbar.contains(page.activeElement) || promptPanel?.contains(page.activeElement);
-        toolbar.hidden = selecting || !parts.length || (!view.hasFocus() && !ownsFocus) || !!dismissed;
+        const active = page.activeElement;
+        const ownsFocus = toolbar.contains(active) || promptPanel?.contains(active) || linkEditor.contains(active);
+        const outsideField = active && !view.dom.contains(active) && !ownsFocus &&
+            active.matches?.("input, textarea, select");
+        const mobileVisible = mobile() && !outsideField && !page.querySelector("dialog[open]");
+        toolbar.hidden = selecting || !parts.length || (!view.hasFocus() && !ownsFocus && !mobileVisible) || !!dismissed;
         if (toolbar.hidden) {
             closeLink();
             return;
@@ -192,6 +238,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
             input.value = href;
             removeLink.hidden = !links.some(Boolean);
             linkEditor.hidden = false;
+            openLinkModal();
             linkButton.setAttribute("aria-expanded", "true");
             input.focus({preventScroll: true});
             input.select();
@@ -212,14 +259,30 @@ export function mountFormatting(view, toolbar, promptPanel) {
         } else commitLink(input.value.trim());
     });
     removeLink.addEventListener("click", () => commitLink(""));
+    cancelLink?.addEventListener("click", () => {
+        closeLink();
+        view.focus();
+        update();
+    });
     input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
     input.addEventListener("keydown", event => {
         if (event.key !== "Enter") return;
         event.preventDefault();
         linkEditor.querySelector("[data-apply-link]").click();
     });
+    linkEditor.addEventListener("keydown", event => {
+        if (linkEditor.dataset.mobileModal === "true") trapFocus(linkEditor, event);
+    });
     page.addEventListener("pointerdown", event => {
-        if (toolbar.contains(event.target) || promptPanel?.contains(event.target)) return;
+        if (toolbar.contains(event.target) || promptPanel?.contains(event.target) ||
+            linkEditor.contains(event.target) || event.target === promptBackdrop) return;
+        if (event.target === mobileBackdrop) {
+            event.preventDefault();
+            closeLink();
+            view.focus();
+            update();
+            return;
+        }
         if (!toolbar.hidden) dismiss(false);
         selecting = view.dom.contains(event.target);
         if (selecting) {
@@ -236,8 +299,16 @@ export function mountFormatting(view, toolbar, promptPanel) {
         }, true);
     }
     page.addEventListener("keydown", event => {
-        if (event.defaultPrevented || event.key !== "Escape" || toolbar.hidden ||
-            (promptPanel && !promptPanel.hidden)) return;
+        if (event.defaultPrevented || event.key !== "Escape") return;
+        if (linkTarget && linkEditor.dataset.mobileModal === "true") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeLink();
+            view.focus();
+            update();
+            return;
+        }
+        if (toolbar.hidden || (promptPanel && !promptPanel.hidden)) return;
         event.preventDefault();
         event.stopPropagation();
         dismiss(true);
@@ -248,5 +319,13 @@ export function mountFormatting(view, toolbar, promptPanel) {
     promptPanel?.addEventListener("focusout", () => queueMicrotask(update));
     win.addEventListener("resize", update);
     win.addEventListener("scroll", update, {passive: true});
+    const media = win.matchMedia("(max-width: 768px)");
+    media.addEventListener?.("change", () => {
+        if (linkTarget) {
+            closeLink();
+            view.focus();
+        }
+        update();
+    });
     return update;
 }
