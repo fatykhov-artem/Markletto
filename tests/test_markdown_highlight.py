@@ -23,6 +23,10 @@ class CodeReader(HTMLParser):
             self.blocks[-1] += data
 
 
+def test_highlighted_render_supports_sanitized_underline():
+    assert "<u>public</u>" in render_markdown("<u>public</u>", highlight_code=True)
+
+
 def test_highlight_preserves_code_for_copy_and_falls_back_to_escaped_text():
     snippet = "\n\tprint('<tag>')  \n\n"
     fallback = "<literal>&\n"

@@ -10,21 +10,90 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import STANDARD_TYPES
 
 CODE_FORMATTER = HtmlFormatter(nowrap=True, style="default", classprefix="tok-")
-CODE_LANGUAGES = frozenset({
-    "python", "py", "python3", "py3", "javascript", "js", "typescript", "ts",
-    "bash", "sh", "shell", "html", "css", "json", "sql",
-})
+CODE_LANGUAGE_LABELS = {
+    "text": "Plain text", "python": "Python", "javascript": "JavaScript",
+    "typescript": "TypeScript", "html": "HTML", "css": "CSS", "json": "JSON",
+    "sql": "SQL", "bash": "Bash", "yaml": "YAML", "xml": "XML", "go": "Go",
+    "rust": "Rust", "java": "Java", "csharp": "C#", "cpp": "C++",
+}
+CODE_LEXER_NAMES = {key: key for key in CODE_LANGUAGE_LABELS if key != "text"}
+CODE_ALIASES = {
+    "py": "python", "python3": "python", "py3": "python",
+    "js": "javascript", "ts": "typescript", "sh": "bash", "shell": "bash",
+    "yml": "yaml", "c#": "csharp", "cs": "csharp", "c++": "cpp", "cc": "cpp",
+    "cxx": "cpp", "htm": "html",
+}
+COLLAPSED_CODE_LINES = 6
+
+
+def normalize_code_language(value: str | None) -> str:
+    identifier = (value or "").strip().split(None, 1)[0].lower() if (value or "").strip() else ""
+    identifier = CODE_ALIASES.get(identifier, identifier)
+    return identifier if identifier in CODE_LANGUAGE_LABELS else "text"
 
 
 def highlight_fence(code: str, language: str, _attrs: str) -> str:
-    language = language.lower()
+    language = normalize_code_language(language)
     if (
-        language not in CODE_LANGUAGES or len(code) > 10_000
+        language not in CODE_LEXER_NAMES or len(code) > 10_000
         or code.startswith("\ufeff") or not code.endswith("\n")
     ):
         return ""
-    lexer = get_lexer_by_name(language, stripnl=False, ensurenl=False)
+    lexer = get_lexer_by_name(CODE_LEXER_NAMES[language], stripnl=False, ensurenl=False)
     return highlight(code, lexer, CODE_FORMATTER)
+
+
+def render_code_block(renderer, tokens, idx, options, env):
+    token = tokens[idx]
+    settings = env.get("code_settings") if isinstance(env, dict) else None
+    index = env.get("code_index", 0) if isinstance(env, dict) else 0
+    if isinstance(env, dict):
+        env["code_index"] = index + 1
+    setting = (
+        settings[index]
+        if isinstance(settings, list) and index < len(settings) and isinstance(settings[index], dict)
+        else {}
+    )
+    fence_language = normalize_code_language(token.info)
+    if fence_language != "text" or str(token.info or "").strip():
+        # The standard fenced-code info string is the source of truth for the
+        # language. The sidecar stores the same choice and is only a fallback
+        # for blocks whose Markdown has no language identifier.
+        language = fence_language
+    elif isinstance(setting, dict) and setting.get("language"):
+        language = normalize_code_language(str(setting["language"]))
+    else:
+        language = "text"
+    collapse = setting.get("collapse", True) is not False
+    line_count = len(token.content.splitlines())
+    collapsible = collapse and line_count > COLLAPSED_CODE_LINES
+    highlighted = highlight_fence(token.content, language, "")
+    code_html = highlighted if highlighted else escapeHtml(token.content)
+    label = escapeHtml(CODE_LANGUAGE_LABELS[language])
+    parts = [
+        '<div class="code-block" data-code-block data-collapse="'
+        + ("true" if collapse else "false")
+        + '" data-collapsed="' + ("true" if collapsible else "false") + '">',
+        '<div class="code-toolbar">',
+        f'<span class="code-language">{label}</span>',
+        '<div class="code-actions">',
+        '<button type="button" class="icon-button copy-button" data-copy-code '
+        'aria-label="Copy code" title="Copy code">'
+        '<span class="code-icon code-icon-copy" aria-hidden="true"></span>'
+        '<span data-copy-label>Copy</span></button>',
+        '</div></div>',
+        '<div class="code-viewport" tabindex="0" role="region" aria-label="Code"><pre><code>'
+        + code_html + '</code></pre></div>',
+    ]
+    if collapsible:
+        parts.append(
+            '<div class="code-footer" data-code-footer>'
+            '<button type="button" class="expand-button" data-expand-code aria-expanded="false">'
+            '<span data-expand-label>Show full code</span>'
+            '<span class="code-chevron" aria-hidden="true"></span></button></div>'
+        )
+    parts.append('</div>')
+    return "".join(parts)
 
 
 _parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
@@ -44,6 +113,32 @@ _parser.renderer.rules["text"] = render_text_with_line_separators
 _highlighted_parser.renderer.rules["text"] = render_text_with_line_separators
 
 
+def underline_inline(state, silent):
+    """Recognize only the explicit sanitized <u>...</u> underline syntax."""
+    src = state.src
+    start = state.pos
+    if not src.startswith("<u>", start):
+        return False
+    close = src.find("</u>", start + 3, state.posMax)
+    if close <= start + 3:
+        return False
+    if not silent:
+        state.push("u_open", "u", 1)
+        previous_pos, previous_max = state.pos, state.posMax
+        state.pos = start + 3
+        state.posMax = close
+        state.md.inline.tokenize(state)
+        state.pos = previous_pos
+        state.posMax = previous_max
+        state.push("u_close", "u", -1)
+    state.pos = close + 4
+    return True
+
+
+for _underline_parser in (_parser, _highlighted_parser):
+    _underline_parser.inline.ruler.before("escape", "underline", underline_inline)
+
+
 def render_table_open(renderer, tokens, idx, options, env):
     wrapper = '<div class="table-scroll" tabindex="0" role="region" aria-label="Table">'
     return wrapper + renderer.renderToken(tokens, idx, options, env)
@@ -56,6 +151,8 @@ def render_table_close(renderer, tokens, idx, options, env):
 # Insert scroll containers only for actual table tokens in published articles.
 _highlighted_parser.add_render_rule("table_open", render_table_open)
 _highlighted_parser.add_render_rule("table_close", render_table_close)
+_highlighted_parser.add_render_rule("fence", render_code_block)
+_highlighted_parser.add_render_rule("code_block", render_code_block)
 
 
 def image_src(value: str) -> str | None:
@@ -106,24 +203,41 @@ def markdown_description(source: str) -> str:
 _cleaner = Cleaner(
     tags={
         "p", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "blockquote",
-        "ol", "ul", "li", "a", "pre", "code", "br", "hr", "s", "table", "thead",
-        "tbody", "tr", "th", "td", "span", "img", "div",
+        "ol", "ul", "li", "a", "pre", "code", "br", "hr", "s", "u", "table", "thead",
+        "tbody", "tr", "th", "td", "span", "img", "div", "button",
     },
     attributes={
         "a": {"href", "title"}, "ol": {"start"}, "img": {"src", "alt", "title"},
-        "div": {"tabindex", "role", "aria-label"},
+        "div": {
+            "tabindex", "role", "aria-label", "data-code-block", "data-collapse",
+            "data-collapsed", "data-code-footer",
+        },
+        "button": {
+            "type", "title", "aria-label", "aria-expanded", "data-copy-code", "data-expand-code",
+        },
+        "span": {"aria-hidden", "data-copy-label", "data-expand-label"},
     },
     attribute_filter=filter_attribute,
     allowed_classes={
-        "span": {f"tok-{name}" for name in STANDARD_TYPES.values() if name},
-        "div": {"table-scroll"},
+        "span": {
+            *{f"tok-{name}" for name in STANDARD_TYPES.values() if name},
+            "code-language", "code-icon", "code-icon-copy", "code-chevron",
+        },
+        "div": {"table-scroll", "code-block", "code-toolbar", "code-actions",
+                "code-viewport", "code-footer"},
+        "button": {"icon-button", "copy-button", "expand-button"},
     },
     url_schemes={"http", "https", "mailto"},
     link_rel="noopener noreferrer",
 )
 
 
-def render_markdown(source: str, *, highlight_code: bool = False) -> str:
+def render_markdown(
+    source: str, *, highlight_code: bool = False, code_settings: list | None = None
+) -> str:
     """Return sanitized HTML; never change the persisted source."""
-    parser = _highlighted_parser if highlight_code else _parser
-    return _cleaner.clean(parser.render(source))
+    if highlight_code:
+        html = _highlighted_parser.render(source, {"code_settings": code_settings or []})
+    else:
+        html = _parser.render(source)
+    return _cleaner.clean(html)

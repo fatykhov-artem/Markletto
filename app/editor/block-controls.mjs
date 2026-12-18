@@ -1,6 +1,12 @@
 import {appendBlock, dispatchBlockChange, insertBlock, moveBlock, removeBlock} from "./blocks.mjs";
 import {isMobileView} from "./mobile.mjs";
 
+export function matchesBlockQuery(label, shortcut, query) {
+    const needle = String(query || "").trim().toLowerCase();
+    if (!needle) return true;
+    return [label, shortcut].some(value => String(value || "").toLowerCase().includes(needle));
+}
+
 export function edgeVelocity(y, height) {
     if (y < 0 || y > height || height <= 0) return 0;
     const band = Math.min(80, height / 3);
@@ -28,11 +34,20 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     const mobileAdd = page.querySelector("[data-mobile-add-block]");
     const grip = handles.querySelector("[data-drag-block]");
     const remove = handles.querySelector("[data-delete-block]");
-    const menu = shell.querySelector(".add-menu");
+    const menu = shell.querySelector(".block-picker");
+    const filterInput = menu.querySelector(".block-filter input");
+    const filterRows = [...menu.querySelectorAll(".block-option")];
+    const filterGroups = [...menu.querySelectorAll(".block-group")];
+    const emptyResults = menu.querySelector(".block-empty-results");
+    const scrollBox = menu.querySelector(".block-scroll");
     const backdrop = shell.querySelector("[data-add-menu-backdrop]");
     const indicator = shell.querySelector(".block-drop-indicator");
-    const entries = () => [...menu.querySelectorAll("button:not(:disabled)")];
     const mobile = () => isMobileView(win);
+    const visibleRows = () => filterRows.filter(row => !row.hidden);
+    const menuItems = () => {
+        const ai = menu.querySelector("[data-ai-generate]:not(:disabled)");
+        return [filterInput, ...visibleRows(), ...(ai ? [ai] : [])].filter(Boolean);
+    };
     let hovered = null;
     let displayed = null;
     let menuAnchor = null;
@@ -62,8 +77,13 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         return found >= 0 ? found : Math.max(0, last);
     }
 
+    function hasEditorFocus() {
+        const active = page.activeElement;
+        return view.hasFocus() || !!active && view.dom.contains(active);
+    }
+
     function activeBlock() {
-        if (!view.hasFocus()) return null;
+        if (!hasEditorFocus()) return null;
         const selection = view.state.selection;
         if (selection.node) {
             const index = topIndexAt(selection.from);
@@ -75,7 +95,7 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
 
     function mobileBlock() {
         if (menuAnchor) return null;
-        if (view.hasFocus()) {
+        if (hasEditorFocus()) {
             const block = activeBlock();
             if (block) lastActiveIndex = blockIndex(block);
             return block;
@@ -98,33 +118,60 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     }
 
     function placeMenu() {
+        if (!menuAnchor) return;
         if (mobile()) {
-            menu.style.removeProperty("top");
-            menu.style.removeProperty("left");
-            menu.style.removeProperty("max-height");
+            for (const property of ["top", "left", "max-width", "max-height", "--picker-viewport-height"]) {
+                menu.style.removeProperty(property);
+            }
             return;
         }
         const margin = 12;
-        const {clientWidth, clientHeight} = page.documentElement;
-        const anchor = handles.getBoundingClientRect();
-        const shellRect = shell.getBoundingClientRect();
-        const after = anchor.bottom + 5;
-        const below = Math.max(0, clientHeight - margin - after);
-        const above = Math.max(0, anchor.top - 8 - margin);
-        const naturalHeight = menu.scrollHeight + 2;
-        const useBelow = below >= naturalHeight || below >= above;
-        menu.style.maxHeight = `${Math.max(0, Math.min(clientHeight - 2 * margin, useBelow ? below : above))}px`;
+        const gap = 8;
+        const visual = win.visualViewport;
+        const viewport = {
+            left: visual?.offsetLeft ?? 0,
+            top: visual?.offsetTop ?? 0,
+            width: visual?.width ?? page.documentElement.clientWidth,
+            height: visual?.height ?? page.documentElement.clientHeight,
+        };
+        menu.style.setProperty("--picker-viewport-height", "420px");
+        const naturalHeight = menu.offsetHeight;
+        const trigger = (menuTrigger || handles).getBoundingClientRect();
+        const below = Math.max(0, viewport.top + viewport.height - trigger.bottom - gap - margin);
+        const above = Math.max(0, trigger.top - gap - margin - viewport.top);
+        const useAbove = below < naturalHeight && above > below;
+        const available = Math.max(0, Math.min(420, useAbove ? above : below));
+        menu.style.setProperty("--picker-viewport-height", `${Math.floor(available)}px`);
         const height = menu.offsetHeight;
-        const y = Math.max(margin, Math.min(clientHeight - height - margin, useBelow ? after : anchor.top - height - 8));
-        const x = Math.max(margin, Math.min(anchor.left, clientWidth - menu.offsetWidth - margin));
-        menu.style.top = `${y - shellRect.top}px`;
-        menu.style.left = `${x - shellRect.left}px`;
+        const width = menu.offsetWidth;
+        const x = Math.max(viewport.left + margin,
+            Math.min(trigger.left, viewport.left + viewport.width - width - margin));
+        const preferredY = useAbove ? trigger.top - gap - height : trigger.bottom + gap;
+        const y = Math.max(viewport.top + margin,
+            Math.min(preferredY, viewport.top + viewport.height - height - margin));
+        menu.style.left = `${x}px`;
+        menu.style.top = `${y}px`;
+    }
+
+    function filterBlocks() {
+        if (!menuAnchor) return;
+        const query = filterInput?.value || "";
+        for (const row of filterRows) {
+            const shortcut = row.querySelector(".block-shortcut")?.textContent || row.dataset.shortcut || "";
+            row.hidden = !matchesBlockQuery(row.dataset.label, shortcut, query);
+        }
+        for (const group of filterGroups) {
+            group.hidden = !group.querySelector(".block-option:not([hidden])");
+        }
+        if (emptyResults) emptyResults.hidden = filterRows.some(row => !row.hidden);
+        if (scrollBox) scrollBox.scrollTop = 0;
+        placeMenu();
     }
 
     function updateHandles() {
         if (menuAnchor && menuAnchor.doc !== view.state.doc) closeMenu(false);
         if (drag && drag.doc !== view.state.doc) finishDrag(false);
-        if (view.hasFocus()) {
+        if (hasEditorFocus()) {
             const block = activeBlock();
             if (block) lastActiveIndex = blockIndex(block);
         }
@@ -151,9 +198,10 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         if (restoreFocus) menuTrigger?.focus({preventScroll: true});
     }
 
-    function openMenu(trigger, fromKeyboard = false) {
+    function openMenu(trigger, _fromKeyboard = false) {
         if (menuAnchor) {
             closeMenu(true);
+            updateHandles();
             return;
         }
         const isMobile = mobile();
@@ -165,11 +213,12 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         menuAnchor = {index, doc: view.state.doc, append: isMobile && !active};
         menu.hidden = false;
         setExpanded(true);
-        if (backdrop) backdrop.hidden = !mobile();
+        if (backdrop) backdrop.hidden = !isMobile;
+        if (filterInput) filterInput.value = "";
+        filterBlocks();
         updateHandles();
-        menu.scrollTop = 0;
-        if (fromKeyboard) entries()[0]?.focus({preventScroll: true});
-        else menu.focus({preventScroll: true});
+        if (scrollBox) scrollBox.scrollTop = 0;
+        filterInput?.focus({preventScroll: true});
     }
 
     menu.tabIndex = -1;
@@ -218,19 +267,26 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         if (tr && choice.dataset.blockKind === "image") openSelectedImage();
     });
 
+    filterInput?.addEventListener("input", filterBlocks);
     menu.addEventListener("keydown", event => {
-        const choices = entries();
-        const index = choices.indexOf(page.activeElement);
-        const last = choices.length - 1;
-        const next = ({
-            Home: 0, End: last,
-            ArrowUp: index <= 0 ? last : index - 1,
-            ArrowDown: index >= last ? 0 : index + 1,
-        })[event.key];
-        if (Number.isInteger(next)) {
+        if (!menuAnchor) return;
+        const items = menuItems();
+        const index = items.indexOf(page.activeElement);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
-            choices[next].focus({preventScroll: true});
-            choices[next].scrollIntoView({block: "nearest"});
+            if (!items.length) return;
+            const forward = event.key === "ArrowDown";
+            let next;
+            if (index < 0) next = forward ? Math.min(1, items.length - 1) : items.length - 1;
+            else next = (index + (forward ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus({preventScroll: true});
+            items[next]?.scrollIntoView({block: "nearest"});
+        } else if (event.key === "Enter" && page.activeElement === filterInput) {
+            const first = visibleRows()[0];
+            if (first) {
+                event.preventDefault();
+                first.click();
+            }
         } else if (event.key === "Tab") {
             closeMenu(true);
         }

@@ -2,15 +2,17 @@ import {Fragment} from "prosemirror-model";
 import {NodeSelection, Selection} from "prosemirror-state";
 import {closeHistory} from "prosemirror-history";
 import {schema} from "./markdown.mjs";
+import {DEFER_HISTORY_CLOSE, IMAGE_HISTORY_META} from "./undo-history.mjs";
 
 const {paragraph, heading, blockquote, bullet_list, ordered_list, list_item,
-    horizontal_rule, image_placeholder} = schema.nodes;
+    horizontal_rule, image_placeholder, code_block} = schema.nodes;
 let nextImageSlot = 0;
 
 const createBlock = {
     text: () => paragraph.create(),
     ...Object.fromEntries([1, 2, 3, 4].map(level => [`heading-${level}`, () => heading.create({level})])),
     image: () => image_placeholder.create({id: String(++nextImageSlot)}),
+    code: () => code_block.create(),
     quote: () => blockquote.create(null, paragraph.create()),
     "bullet-list": () => bullet_list.create({tight: true}, list_item.create(null, paragraph.create())),
     "numbered-list": () => ordered_list.create({tight: true}, list_item.create(null, paragraph.create())),
@@ -43,7 +45,9 @@ export function insertBlock(state, index, kind) {
     const content = block.isAtom && end === state.doc.content.size
         ? Fragment.fromArray([block, paragraph.create()])
         : block;
-    return selectBlock(state.tr.replaceWith(start, end, content), start).scrollIntoView();
+    const tr = selectBlock(state.tr.replaceWith(start, end, content), start).scrollIntoView();
+    if (kind === "image") tr.setMeta(DEFER_HISTORY_CLOSE, true);
+    return tr;
 }
 
 export function appendBlock(state, kind) {
@@ -54,7 +58,9 @@ export function appendBlock(state, kind) {
     const at = doc.content.size;
     const block = createBlock[kind]();
     const content = block.isAtom ? Fragment.fromArray([block, paragraph.create()]) : block;
-    return selectBlock(state.tr.insert(at, content), at).scrollIntoView();
+    const tr = selectBlock(state.tr.insert(at, content), at).scrollIntoView();
+    if (kind === "image") tr.setMeta(DEFER_HISTORY_CLOSE, true);
+    return tr;
 }
 
 export function removeBlock(state, index) {
@@ -93,6 +99,17 @@ export function dispatchBlockChange(view, tr) {
     if (!tr) return;
     if (!tr.docChanged) {
         view.dispatch(tr);
+        return;
+    }
+    if (tr.getMeta(IMAGE_HISTORY_META)) {
+        // Image upload completion merges into the pending placeholder event.
+        view.dispatch(tr);
+        return;
+    }
+    if (tr.getMeta(DEFER_HISTORY_CLOSE)) {
+        // Keep the image placeholder event open until the upload completes
+        // (or is cancelled), while separating it from earlier typing.
+        view.dispatch(closeHistory(tr));
         return;
     }
     view.dispatch(closeHistory(tr));

@@ -16,7 +16,7 @@ const createResponse = (path = publicPath, status = 201, version) => ({
 });
 const jsonResponse = (status, headers = {}) => ({status, headers: new Headers(headers)});
 
-function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false, version = ""}) {
+function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false, version = "", codeSettings, editorReady = true}) {
     const formListeners = new Map();
     const windowListeners = new Map();
     const location = {protocol: "https:", href: origin + (articlePath || "/"), origin};
@@ -38,6 +38,16 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         authorName: createField(articlePath ? "Author" : "", 50),
         markdown: {value: articlePath ? "# Text" : ""},
     };
+    const publishButton = {
+        disabled: !editorReady,
+        dataset: {editorReady: String(editorReady)},
+        attributes: {},
+        setAttribute(name, value) { this.attributes[name] = value; },
+    };
+    const publishIcon = {
+        attributes: {},
+        setAttribute(name, value) { this.attributes[name] = value; },
+    };
     const elements = {
         "draft-editor": reader ? null : {
             dataset: {
@@ -52,9 +62,13 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         "draft-title": fields.title,
         "author-name": fields.authorName,
         content: fields.markdown,
-        "publish-button": {},
+        "publish-button": publishButton,
+        "publish-label": {textContent: articlePath ? "Save" : "Publish"},
+        "publish-icon": publishIcon,
+        "bottom-navigation": {dataset: {state: articlePath ? "clean" : "draft"}},
         "editor-status": {},
     };
+    if (codeSettings !== undefined) elements["code-settings"] = {value: codeSettings};
     vm.runInNewContext(script, {
         document: {
             getElementById: (id) => elements[id],
@@ -84,6 +98,7 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         events: () => elements["draft-editor"]?.events ?? [],
         publish: () => formListeners.get("submit")({preventDefault() {}}),
         change: (field, value) => { fields[field].value = value; formListeners.get("input")(); },
+        setCodeSettings: (value) => { elements["code-settings"].value = value; formListeners.get("input")(); },
         warning: () => {
             let prevented = false;
             windowListeners.get("beforeunload")?.({preventDefault() { prevented = true; }});
@@ -94,6 +109,11 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         fields,
         input: (field, value) => fields[field].input(value),
         resize: () => windowListeners.get("resize")?.(),
+        label: () => elements["publish-label"].textContent,
+        icon: () => elements["publish-icon"].attributes.href,
+        buttonTitle: () => elements["publish-button"].attributes.title,
+        disabled: () => elements["publish-button"].disabled,
+        state: () => elements["bottom-navigation"].dataset.state,
     };
 }
 
@@ -299,6 +319,25 @@ test("republishing a change to the author leaves displayed title and Markdown ou
     assert.equal(editor.warning(), false);
 });
 
+test("code settings are persisted separately and sent only when changed", async () => {
+    const payloads = [];
+    const editor = openEditor({
+        articlePath: publicPath,
+        codeSettings: '[{"language":"python","collapse":true}]',
+        fetch: async (_url, options) => {
+            payloads.push(JSON.parse(options.body));
+            return {status: 204};
+        },
+    });
+    editor.change("title", "Renamed");
+    await editor.publish();
+    assert.deepEqual(payloads[0], {title: "Renamed"});
+    editor.setCodeSettings('[{"language":"python","collapse":false}]');
+    await editor.publish();
+    assert.deepEqual(payloads[1], {code_settings: [{language: "python", collapse: false}]});
+    assert.equal(editor.warning(), false);
+});
+
 test("reading never registers a beforeunload handler", () => {
     assert.equal(openEditor({reader: true}).warning(), false);
 });
@@ -380,6 +419,121 @@ test("an article version conflict is reported, preserved and resolved with the l
     assert.deepEqual(JSON.parse(calls[1].body), {title: "Local title"});
     assert.equal(editor.warning(), false);
     assert.equal(editor.status(), "Published.");
+});
+
+test("the bottom dock switches Publish and Save with real dirty state", async () => {
+    let attempts = 0;
+    const editor = openEditor({
+        locks: {request: (_name, run) => run()},
+        fetch: async () => {
+            attempts++;
+            if (attempts === 1) return createResponse(publicPath, 201, 1);
+            if (attempts === 2) return {status: 422};
+            return createResponse(publicPath, 204, 3);
+        },
+    });
+    assert.equal(editor.label(), "Publish");
+    assert.equal(editor.icon(), "#i-publish");
+    assert.equal(editor.state(), "draft");
+    assert.equal(editor.disabled(), false);
+    assert.equal(editor.buttonTitle(), "Publish article");
+
+    editor.change("title", "First title");
+    await editor.publish();
+    assert.equal(editor.label(), "Save");
+    assert.equal(editor.icon(), "#i-save");
+    assert.equal(editor.state(), "clean");
+    assert.equal(editor.disabled(), true);
+    assert.equal(editor.buttonTitle(), "No unsaved changes");
+
+    editor.change("title", "Second title");
+    assert.equal(editor.state(), "dirty");
+    assert.equal(editor.disabled(), false);
+    assert.equal(editor.buttonTitle(), "Save changes");
+    await editor.publish();
+    assert.equal(attempts, 2);
+    assert.equal(editor.state(), "dirty");
+    assert.equal(editor.disabled(), false, "a failed save keeps Save active");
+
+    await editor.publish();
+    assert.equal(attempts, 3);
+    assert.equal(editor.state(), "clean");
+    assert.equal(editor.disabled(), true, "a successful save disables Save");
+});
+
+test("Undo back to the saved snapshot disables Save", () => {
+    const editor = openEditor({articlePath: publicPath, codeSettings: "", fetch: async () => ({status: 204})});
+    assert.equal(editor.label(), "Save");
+    assert.equal(editor.icon(), "#i-save");
+    assert.equal(editor.disabled(), true);
+    assert.equal(editor.state(), "clean");
+
+    editor.change("markdown", "# Edited");
+    assert.equal(editor.disabled(), false);
+    assert.equal(editor.state(), "dirty");
+    editor.change("markdown", "# Text");
+    assert.equal(editor.disabled(), true);
+    assert.equal(editor.state(), "clean");
+
+    editor.change("authorName", "Other");
+    assert.equal(editor.disabled(), false);
+    editor.change("authorName", "Author");
+    assert.equal(editor.disabled(), true);
+
+    editor.setCodeSettings('[{"language":"python","collapse":true}]');
+    assert.equal(editor.disabled(), false);
+    editor.setCodeSettings("");
+    assert.equal(editor.disabled(), true);
+});
+
+test("a published editor opens with an inactive Save action", () => {
+    const editor = openEditor({articlePath: publicPath, fetch: async () => ({status: 204})});
+    assert.equal(editor.disabled(), true);
+    assert.equal(editor.warning(), false);
+    // Calling publish while clean is a no-op rather than a duplicate request.
+    assert.doesNotThrow(() => editor.publish());
+});
+
+test("Publish and Save stay disabled until the visual editor is ready", async () => {
+    let calls = 0;
+    const editor = openEditor({
+        editorReady: false,
+        locks: {request: (_name, run) => run()},
+        fetch: async () => { calls++; return createResponse(publicPath, 201, 1); },
+    });
+    assert.equal(editor.disabled(), true);
+    editor.change("title", "Not ready");
+    assert.equal(editor.disabled(), true);
+    await editor.publish();
+    assert.equal(calls, 0);
+
+    const published = openEditor({
+        articlePath: publicPath, editorReady: false,
+        fetch: async () => { calls++; return createResponse(publicPath, 204, 2); },
+    });
+    assert.equal(published.label(), "Save");
+    assert.equal(published.disabled(), true);
+    published.change("title", "Still not ready");
+    await published.publish();
+    assert.equal(calls, 0);
+});
+
+test("an in-flight save blocks duplicate submissions", async () => {
+    let calls = 0;
+    let complete;
+    const result = new Promise(resolve => { complete = resolve; });
+    const editor = openEditor({
+        articlePath: publicPath,
+        fetch: async () => { calls++; return result; },
+    });
+    editor.change("title", "Saving");
+    const first = editor.publish();
+    assert.equal(editor.disabled(), true);
+    await editor.publish();
+    assert.equal(calls, 1);
+    complete({status: 204});
+    await first;
+    assert.equal(editor.disabled(), true);
 });
 
 test("first publications serialize across tabs and fail closed without Web Locks", async () => {

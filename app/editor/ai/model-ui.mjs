@@ -54,10 +54,11 @@ export function mountLocalAI(page) {
         openButton.dataset.aiState = aiButtonState(state);
     });
 
-    const openPanel = () => {
-        if (typeof localAI.openPanel === "function") localAI.openPanel();
+    const togglePanel = () => {
+        if (typeof localAI.togglePanel === "function") localAI.togglePanel();
+        else if (typeof localAI.openPanel === "function") localAI.openPanel();
     };
     openButton.disabled = false;
-    openButton.addEventListener("click", openPanel);
+    openButton.addEventListener("click", togglePanel);
     return localAI;
 }

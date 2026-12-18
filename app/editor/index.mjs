@@ -3,42 +3,35 @@ import "prosemirror-view/style/prosemirror.css";
 import {openMarkdown} from "./markdown.mjs";
 import {createEditorState} from "./behavior.mjs";
 import {mountBlockControls} from "./block-controls.mjs";
+import {applyCodeSettings, codeSettingsFromDoc} from "./code-block.mjs";
+import {createCodeBlockNodeView} from "./code-block-editor.mjs";
 import {mountFormatting} from "./format.mjs";
 import {mountImageUploads} from "./images.mjs";
 import {mountLocalAI} from "./ai/model-ui.mjs";
 import {aiResultHighlight, mountSelectionEdit} from "./ai/selection-edit.mjs";
 import {keepCaretVisible, mountMobileViewport} from "./mobile.mjs";
+import {applyHistoryTransaction} from "./undo-history.mjs";
 
 const mount = document.getElementById("visual-editor");
 const localAI = mountLocalAI(document);
 const mobileViewport = mountMobileViewport(document);
 
-function arrangeControlBar() {
-    const row = document.querySelector(".editor-top-controls .control-row");
-    if (!row) return;
-    const mobileOrder = [
-        row.querySelector("[data-mobile-add-block]"), row.querySelector("#editor-ai"),
-        row.querySelector("#editor-theme"), row.querySelector("#publish-button"),
-    ];
-    const desktopOrder = [
-        row.querySelector("[data-mobile-add-block]"), row.querySelector("#publish-button"),
-        row.querySelector("#editor-ai"), row.querySelector("#editor-theme"),
-    ];
-    const items = (mobileViewport.isMobile() ? mobileOrder : desktopOrder).filter(Boolean);
-    if (items.length !== row.children.length || items.some((item, index) => row.children[index] !== item)) {
-        const active = document.activeElement;
-        row.append(...items);
-        if (active && row.contains(active)) active.focus({preventScroll: true});
-    }
-}
-arrangeControlBar();
-window.matchMedia("(max-width: 768px)").addEventListener?.("change", arrangeControlBar);
 if (mount) {
     const shell = mount.parentElement;
     const value = document.getElementById("content");
+    const codeSettingsInput = document.getElementById("code-settings");
     const status = document.getElementById("editor-status");
     try {
-        const {doc, toMarkdown} = openMarkdown(JSON.parse(document.getElementById("editor-source").textContent));
+        let loadedSettings = [];
+        try {
+            loadedSettings = JSON.parse(document.getElementById("editor-code-settings")?.textContent || "[]");
+        } catch { /* Use defaults for legacy or malformed sidecar settings. */ }
+        const opened = openMarkdown(JSON.parse(document.getElementById("editor-source").textContent));
+        const doc = applyCodeSettings(opened.doc, loadedSettings);
+        const toMarkdown = opened.toMarkdown;
+        const updateCodeSettings = () => {
+            if (codeSettingsInput) codeSettingsInput.value = JSON.stringify(codeSettingsFromDoc(view.state.doc));
+        };
         let updateControls = () => {};
         let updateFormatting = () => {};
         let updateAIEdit = () => {};
@@ -57,7 +50,10 @@ if (mount) {
         const uploads = mountImageUploads(shell, () => view);
         const view = new EditorView(mount, {
             state: promptPanel ? state.reconfigure({plugins: [...state.plugins, aiResultHighlight()]}) : state,
-            nodeViews: {image_placeholder: uploads.nodeView},
+            nodeViews: {
+                image_placeholder: uploads.nodeView,
+                code_block: createCodeBlockNodeView(mount.dataset.cspNonce || ""),
+            },
             attributes: {
                 class: "article-body visual-document", role: "textbox", "aria-label": "Article content",
                 "aria-multiline": "true", "aria-describedby": "editor-hint",
@@ -76,9 +72,10 @@ if (mount) {
             },
             dispatchTransaction(tr) {
                 const previous = view.state.doc;
-                view.updateState(view.state.apply(tr));
+                view.updateState(applyHistoryTransaction(view.state, tr));
                 if (tr.docChanged && !view.state.doc.eq(previous)) {
                     value.value = toMarkdown(view.state.doc);
+                    updateCodeSettings();
                     // The existing publication and dirty-state code reads this bridge.
                     value.dispatchEvent(new Event("input", {bubbles: true}));
                 }
@@ -105,7 +102,12 @@ if (mount) {
         }
         updateControls();
         value.value = toMarkdown(doc);
-        document.getElementById("publish-button").disabled = false;
+        updateCodeSettings();
+        const publishButton = document.getElementById("publish-button");
+        if (publishButton) {
+            publishButton.dataset.editorReady = "true";
+            publishButton.disabled = false;
+        }
     } catch (error) {
         status.textContent = "Could not open the visual editor. Reload the page before publishing.";
         console.error("Visual editor initialization failed", error);

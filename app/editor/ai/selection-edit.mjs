@@ -188,8 +188,17 @@ function checkedReplace(state, from, to, slice) {
 
 export function insertGenerated(state, at, output) {
     const parsed = parseResult(unwrapMarkdownFence(output));
-    if (!parsed || state.doc.resolve(at).depth !== 0) return null;
-    return checkedReplace(state, at, at, new Slice(parsed.content, 0, 0));
+    if (!parsed) return null;
+    let position = at;
+    const last = state.doc.lastChild;
+    if (position === state.doc.content.size && last?.type === state.schema.nodes.paragraph &&
+        last.childCount === 0) {
+        // Keep the service paragraph after generated blocks instead of turning
+        // it into a visible blank block before them.
+        position -= last.nodeSize;
+    }
+    if (state.doc.resolve(position).depth !== 0) return null;
+    return checkedReplace(state, position, position, new Slice(parsed.content, 0, 0));
 }
 
 export function rewriteSelection(state, target, output) {
@@ -331,7 +340,6 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
     function clearHistory() {
         historyMessages = store.clear();
         prompt.setHistory(historyMessages);
-        insertGenerateTarget();
         const cleared = store.lastSaved;
         message = cleared ? "" : "Could not clear the saved conversation in this browser.";
         messageError = !cleared;
@@ -349,6 +357,19 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         measure();
     }
 
+    function updatePromptTarget(nextTarget) {
+        if (!nextTarget || running) return;
+        target = nextTarget;
+        pending = null;
+        message = "";
+        messageError = false;
+        button.setAttribute("aria-expanded", nextTarget.mode === "edit" ? "true" : "false");
+        // Reuse the open panel: keep its draft, history, model and height while
+        // replacing the selected context and the edit range.
+        prompt.setContext(nextTarget.mode === "edit" ? nextTarget.text : "");
+        measure();
+    }
+
     function topTarget() {
         const selection = selectionTarget(view.state);
         if (selection) {
@@ -361,6 +382,13 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
 
     function openGeneralPanel() {
         if (!panel.hidden) {
+            if (!running) {
+                const selection = selectionTarget(view.state);
+                if (selection) {
+                    selection.mode = "edit";
+                    updatePromptTarget(selection);
+                }
+            }
             prompt.focus();
             return;
         }
@@ -374,6 +402,14 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         prompt.open(target.mode, target.mode === "edit" ? target.text : "");
         measure();
         update();
+    }
+
+    function toggleGeneralPanel() {
+        if (!panel.hidden) {
+            close();
+            return;
+        }
+        openGeneralPanel();
     }
 
     function requestAction(nextTarget) {
@@ -557,22 +593,16 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
     }
 
     button.addEventListener("click", () => {
-        if (!panel.hidden && target?.mode === "edit") {
-            close();
-            return;
-        }
-        if (button.disabled) return;
+        if (running || button.disabled) return;
         const next = selectionTarget(view.state);
         if (!next) return;
         next.mode = "edit";
+        if (!panel.hidden) {
+            updatePromptTarget(next);
+            return;
+        }
         requestAction(next);
     });
-    page.addEventListener("keydown", event => {
-        if (event.key !== "Escape" || panel.hidden || event.defaultPrevented ||
-            page.querySelector("dialog[open]")) return;
-        event.preventDefault();
-        close();
-    }, true);
     page.addEventListener("click", event => {
         if (resultKey.getState(view.state) && !event.target.closest?.(".ai-edit-result")) {
             view.dispatch(view.state.tr.setMeta(resultKey, null));
@@ -619,7 +649,10 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         }
         update();
     };
-    if (service) service.openPanel = openGeneralPanel;
+    if (service) {
+        service.openPanel = openGeneralPanel;
+        service.togglePanel = toggleGeneralPanel;
+    }
     form?.addEventListener?.("markletto-ai-scope-change", syncScope);
     win?.addEventListener?.("popstate", syncScope);
     win?.addEventListener?.("storage", event => {
@@ -631,10 +664,15 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
     return {
         update: onTransaction,
         openPanel: openGeneralPanel,
+        togglePanel: toggleGeneralPanel,
         openGenerate(at) {
             if (running) return;
-            if (!panel.hidden) close();
-            requestAction({mode: "generate", at, doc: view.state.doc});
+            const next = {mode: "generate", at, doc: view.state.doc};
+            if (!panel.hidden) {
+                updatePromptTarget(next);
+                return;
+            }
+            requestAction(next);
         },
     };
 }

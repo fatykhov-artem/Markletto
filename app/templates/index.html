@@ -4,6 +4,36 @@
 {% block body_theme %} data-theme="{{ editor_default_theme }}"{% endblock %}
 
 {% block content %}
+{% set editor_published = (article_path is defined and article_path) or false %}
+<svg class="dock-icon-library icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-publish" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.474c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.003.803.403Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></symbol>
+    <defs><linearGradient id="i-ai-gradient" x1="-0.945492" y1="24.3796" x2="24.3816" y2="0.318872" gradientUnits="userSpaceOnUse"><stop stop-color="#38BDF8"/><stop offset="0.33" stop-color="#818CF8"/><stop offset="0.66" stop-color="#C084FC"/><stop offset="1" stop-color="#F472B6"/></linearGradient></defs>
+</svg>
+<svg class="format-icon-library icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-pilcrow" viewBox="0 0 24 24"><path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/></symbol>
+    <symbol id="i-heading-1" viewBox="0 0 24 24"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/></symbol>
+    <symbol id="i-heading-2" viewBox="0 0 24 24"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/></symbol>
+    <symbol id="i-heading-3" viewBox="0 0 24 24"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/></symbol>
+    <symbol id="i-heading-4" viewBox="0 0 24 24"><path d="M12 18V6"/><path d="M17 10v3a1 1 0 0 0 1 1h3"/><path d="M21 10v8"/><path d="M4 12h8"/><path d="M4 18V6"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/></symbol>
+    <symbol id="i-italic" viewBox="0 0 24 24"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></symbol>
+    <symbol id="i-strikethrough" viewBox="0 0 24 24"><path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 24 24"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></symbol>
+    <symbol id="i-list-ordered" viewBox="0 0 24 24"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></symbol>
+    <symbol id="i-quote" viewBox="0 0 24 24"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+    <symbol id="i-code-xml" viewBox="0 0 24 24"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
+</svg>
 {% if editor_theme_switcher_enabled %}
 <script src="{{ static_url('/js/editor-theme.js') }}"></script>
 {% endif %}
@@ -22,36 +52,44 @@
                       class="author author-input" aria-label="Author name"
                       placeholder="Your name">{{ draft.author_name if draft else '' }}</textarea>
         </header>
-        <div class="editor-top-controls">
-            <div class="control-row">
-                <button type="button" class="control mobile-only" data-mobile-add-block aria-label="Add block"
-                        aria-haspopup="menu" aria-controls="editor-add-menu" aria-expanded="false">
-                    <img alt="" width="16" height="16" src="{{ static_url('/icons/markletto/plus.svg') }}">
-                </button>
-                <button type="submit" id="publish-button" class="control publish" disabled>Publish</button>
-                <button type="button" id="editor-ai" class="control ai-toggle"
-                        data-ai-state="{{ 'idle' if editor_ai_enabled else 'disabled' }}" disabled
-                        aria-label="Ask AI"{% if editor_ai_enabled %}
-                        aria-haspopup="dialog" aria-controls="ask-ai"{% endif %}>
-                    <img alt="" width="50" height="40" src="{{ static_url('/icons/markletto/ai-button.svg') }}">
-                </button>
-                {% if editor_theme_switcher_enabled %}
-                <button type="button" id="editor-theme" class="control theme-toggle"
-                        aria-label="Light theme" aria-pressed="{{ 'true' if editor_default_theme == 'light' else 'false' }}">
-                    <img alt="" width="18" height="18" src="{{ static_url('/icons/markletto/moon.svg') }}">
-                </button>
-                {% endif %}
-            </div>
-            <p id="editor-status" class="editor-publish-status" role="status"></p>
-        </div>
+        <p id="editor-status" class="editor-publish-status" role="status"></p>
+        <button type="button" class="control mobile-add-block mobile-only" data-mobile-add-block aria-label="Add block"
+                aria-haspopup="dialog" aria-controls="editor-add-menu" aria-expanded="false">
+            <img alt="" width="16" height="16" src="{{ static_url('/icons/markletto/plus.svg') }}">
+        </button>
+        <nav class="bottom-navigation" id="bottom-navigation" aria-label="Article actions"
+             data-state="{{ 'clean' if editor_published else 'draft' }}">
+            <button type="submit" id="publish-button" class="publish-action" disabled
+                    data-state="{{ 'clean' if editor_published else 'draft' }}">
+                <svg aria-hidden="true"><use id="publish-icon" href="{{ '#i-save' if editor_published else '#i-publish' }}"/></svg>
+                <span id="publish-label">{{ 'Save' if editor_published else 'Publish' }}</span>
+            </button>
+            <span class="nav-divider" aria-hidden="true"></span>
+            <button type="button" id="editor-ai" class="nav-icon ai-toggle"
+                    data-ai-state="{{ 'idle' if editor_ai_enabled else 'disabled' }}" disabled
+                    aria-label="Ask AI"{% if editor_ai_enabled %}
+                    aria-haspopup="dialog" aria-controls="ask-ai" aria-expanded="false"{% endif %}>
+                <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
+            </button>
+            {% if editor_theme_switcher_enabled %}
+            <button type="button" id="editor-theme" class="nav-icon theme-toggle"
+                    aria-label="{{ 'Dark theme' if editor_default_theme == 'light' else 'Light theme' }}"
+                    title="{{ 'Dark theme' if editor_default_theme == 'light' else 'Light theme' }}"
+                    aria-pressed="{{ 'true' if editor_default_theme == 'light' else 'false' }}">
+                <svg aria-hidden="true"><use id="theme-icon" href="{{ '#i-sun' if editor_default_theme == 'light' else '#i-moon' }}"/></svg>
+            </button>
+            {% endif %}
+        </nav>
         <p id="editor-hint" class="editor-hint">Readers see your changes only after you choose Publish.</p>
         <input type="hidden" id="content" name="content">
+        <input type="hidden" id="code-settings" name="code_settings" value="">
         <script type="application/json" id="editor-source">{{ (draft.markdown if draft else '') | tojson }}</script>
+        <script type="application/json" id="editor-code-settings">{{ (editor_code_settings if draft else []) | tojson }}</script>
         <div class="visual-editor-shell" data-upload-url="{{ url_for('create_image').path }}">
-            <div id="visual-editor"></div>
+            <div id="visual-editor" data-csp-nonce="{{ csp_nonce }}"></div>
             <div class="block-controls" id="editor-block-controls" hidden>
                 <button type="button" class="icon-plain" data-add-block aria-label="Add block"
-                        aria-haspopup="menu" aria-controls="editor-add-menu" aria-expanded="false">
+                        aria-haspopup="dialog" aria-controls="editor-add-menu" aria-expanded="false">
                     <img alt="" src="{{ static_url('/icons/markletto/plus.svg') }}">
                 </button>
                 <button type="button" class="icon-plain drag-handle" data-drag-block tabindex="-1"
@@ -63,30 +101,59 @@
                 </button>
             </div>
             <div class="editor-modal-backdrop" data-add-menu-backdrop hidden></div>
-            <div class="menu add-menu" id="editor-add-menu" role="menu" aria-label="Add block" hidden>
-                {% for kind, glyph, label in [
-                    ("text", "paragraph", "Text"), ("heading-1", "heading-1", "Heading 1"),
-                    ("heading-2", "heading-2", "Heading 2"), ("heading-3", "heading-3", "Heading 3"),
-                    ("heading-4", "heading-4", "Heading 4"), ("image", "image", "Image"),
-                    ("quote", "quote", "Quote"), ("bullet-list", "bullet-list", "Bulleted list"),
-                    ("numbered-list", "numbered-list", "Numbered list"), ("divider", "divider", "Divider")
-                ] %}
-                <button class="menu-item" type="button" role="menuitem" tabindex="-1" data-block-kind="{{ kind }}">
-                    <span class="menu-glyph" aria-hidden="true">
-                        <img alt="" src="{{ static_url('/icons/markletto/' ~ glyph ~ '.svg') }}">
-                    </span>{{ label }}
-                </button>
-                {% endfor %}
+            <section class="block-picker" id="editor-add-menu" role="dialog" aria-modal="false" aria-label="Add a block" hidden>
+                <div class="block-filter-area">
+                    <label class="block-filter">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg>
+                        <input id="editor-block-filter" type="search" placeholder="Filter blocks..."
+                               aria-label="Filter blocks" autocomplete="off" spellcheck="false">
+                    </label>
+                </div>
+                <div class="block-scroll" id="editor-block-results">
+                    <section class="block-group" aria-label="Text">
+                        <h2>Text</h2>
+                        {% for kind, icon, label, shortcut in [
+                            ("text", "pilcrow", "Paragraph", ""),
+                            ("heading-1", "heading-1", "Heading 1", "#"),
+                            ("heading-2", "heading-2", "Heading 2", "##"),
+                            ("heading-3", "heading-3", "Heading 3", "###"),
+                            ("heading-4", "heading-4", "Heading 4", "####"),
+                            ("bullet-list", "list", "Bulleted list", "-"),
+                            ("numbered-list", "list-ordered", "Numbered list", "1."),
+                            ("quote", "quote", "Quote", ">")
+                        ] %}
+                        <button class="block-option" type="button" data-block-kind="{{ kind }}"
+                                data-label="{{ label }}" data-shortcut="{{ shortcut }}">
+                            <svg class="block-icon" aria-hidden="true"><use href="#i-{{ icon }}"/></svg>
+                            <span class="block-name">{{ label }}</span>
+                            {% if shortcut %}<span class="block-shortcut">{{ shortcut }}</span>{% endif %}
+                        </button>
+                        {% endfor %}
+                    </section>
+                    <section class="block-group" aria-label="Media &amp; blocks">
+                        <h2>Media &amp; blocks</h2>
+                        {% for kind, icon, label in [
+                            ("image", "image", "Image"), ("code", "code-xml", "Code block"),
+                            ("divider", "minus", "Divider")
+                        ] %}
+                        <button class="block-option" type="button" data-block-kind="{{ kind }}"
+                                data-label="{{ label }}">
+                            <svg class="block-icon" aria-hidden="true"><use href="#i-{{ icon }}"/></svg>
+                            <span class="block-name">{{ label }}</span>
+                        </button>
+                        {% endfor %}
+                    </section>
+                    <p class="block-empty-results" id="editor-block-empty" role="status" hidden>No matching blocks</p>
+                </div>
                 {% if editor_ai_enabled %}
-                <hr class="menu-separator" role="separator">
-                <button class="menu-item magic-item" type="button" role="menuitem" tabindex="-1" data-local-ai-gate data-ai-generate disabled>
-                    <span class="menu-glyph" aria-hidden="true">
-                        <img alt="" src="{{ static_url('/icons/markletto/ai-small.svg') }}">
-                    </span>
-                    <span class="magic-label">Generate with AI</span>
-                </button>
+                <footer class="block-picker-footer">
+                    <button class="block-ai-action" type="button" data-local-ai-gate data-ai-generate disabled>
+                        <svg class="block-ai-mark" aria-hidden="true"><use href="#i-sparkles"/></svg>
+                        <span>Ask AI</span>
+                    </button>
+                </footer>
                 {% endif %}
-            </div>
+            </section>
             <div class="block-drop-indicator" aria-hidden="true" hidden></div>
             <input type="file" data-image-file accept="image/png,image/jpeg,image/webp" hidden>
             <template data-image-slot-template>
@@ -99,21 +166,44 @@
                 </div>
             </template>
             <div class="floating-toolbar" id="editor-format-toolbar" role="toolbar" aria-label="Text formatting" hidden>
-                {% for mark, glyph, label in [
+                <div class="type-picker">
+                    <button type="button" class="type-trigger" aria-haspopup="menu" aria-expanded="false"
+                            aria-controls="editor-block-type-menu" title="Text style">
+                        <svg aria-hidden="true"><use data-type-icon href="#i-pilcrow"/></svg>
+                        <span data-type-label>Paragraph</span>
+                        <svg class="type-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+                    </button>
+                    <div class="type-menu" id="editor-block-type-menu" role="menu" aria-label="Text style" hidden>
+                        {% for style, label, icon in [
+                            ("paragraph", "Paragraph", "pilcrow"), ("h1", "Heading 1", "heading-1"),
+                            ("h2", "Heading 2", "heading-2"), ("h3", "Heading 3", "heading-3"),
+                            ("h4", "Heading 4", "heading-4")
+                        ] %}
+                        <button type="button" role="menuitemradio" aria-checked="{{ 'true' if loop.first else 'false' }}"
+                                data-block-style="{{ style }}" data-label="{{ label }}" data-icon="i-{{ icon }}">
+                            <svg aria-hidden="true"><use href="#i-{{ icon }}"/></svg>
+                            <span>{{ label }}</span>
+                            <svg class="check" aria-hidden="true"><use href="#i-check"/></svg>
+                        </button>
+                        {% endfor %}
+                    </div>
+                </div>
+                <span class="format-divider" aria-hidden="true"></span>
+                {% for mark, icon, label in [
                     ("strong", "bold", "Bold"), ("em", "italic", "Italic"),
-                    ("strike", "strikethrough", "Strikethrough"), ("link", "link", "Link"),
-                    ("code", "code", "Inline code")
+                    ("strike", "strikethrough", "Strikethrough"), ("underline", "underline", "Underline"),
+                    ("link", "link", "Link")
                 ] %}
                 <button class="format-button" type="button" data-mark="{{ mark }}" aria-label="{{ label }}"
                         aria-pressed="false"{% if mark == "link" %} aria-controls="editor-link" aria-expanded="false"{% endif %}>
-                    <img alt="" src="{{ static_url('/icons/markletto/' ~ glyph ~ '.svg') }}">
+                    <svg aria-hidden="true"><use href="#i-{{ icon }}"/></svg>
                 </button>
                 {% endfor %}
                 {% if editor_ai_enabled %}
-                <span class="toolbar-separator" aria-hidden="true"></span>
-                <button class="format-button magic" type="button" data-local-ai-gate data-ai-edit aria-label="Edit with AI"
-                        aria-controls="ask-ai" aria-expanded="false" disabled>
-                    <img alt="" src="{{ static_url('/icons/markletto/ai-small.svg') }}">
+                <span class="format-divider" aria-hidden="true"></span>
+                <button class="format-ai" type="button" data-local-ai-gate data-ai-edit aria-label="Edit with AI"
+                        title="Edit with AI" aria-controls="ask-ai" aria-expanded="false" disabled>
+                    <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
                 </button>
                 {% endif %}
                 <div class="editor-link" id="editor-link" data-link-editor hidden>
@@ -128,87 +218,120 @@
         <noscript><p>JavaScript is required to publish articles.</p></noscript>
     </form>
     {% if editor_ai_enabled %}
+    <svg class="ai-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+        <symbol id="ai-i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+        <symbol id="ai-i-trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6m4-6v6"/></symbol>
+        <symbol id="ai-i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+        <symbol id="ai-i-up" viewBox="0 0 24 24"><path d="M12 19V5m-7 7 7-7 7 7"/></symbol>
+        <symbol id="ai-i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none"/></symbol>
+        <symbol id="ai-i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+        <symbol id="ai-i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+        <symbol id="ai-i-quote" viewBox="0 0 24 24"><path d="M3 20c4 0 7-3 7-8V5H3v8h4c0 3-1 5-4 5m11 2c4 0 7-3 7-8V5h-7v8h4c0 3-1 5-4 5"/></symbol>
+        <symbol id="ai-i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></symbol>
+    </svg>
     <div id="ai-backdrop" class="ai-backdrop" data-prompt-backdrop hidden></div>
-    <section id="ask-ai" class="ask-ai" role="dialog" aria-labelledby="ai-title" data-state="empty"
+    <section id="ask-ai" class="ask-ai" role="dialog" aria-label="AI writing assistant" data-state="empty"
              data-worker-url="{{ url_for('ai_worker').path }}" hidden>
         <div id="resize-handle" class="ai-resize-handle" role="separator" aria-orientation="horizontal"
              aria-label="Resize AI panel" title="Drag to resize" tabindex="0"><span aria-hidden="true"></span></div>
         <header class="ai-header">
             <div class="ai-heading">
-                <h2 id="ai-title"><img src="{{ static_url('/icons/markletto/ai.svg') }}" alt="">Ask AI</h2>
-                <div class="ai-model" id="model-label" data-status="idle">
-                    <span class="status-dot"></span>
-                    <span id="model-name"></span>
-                    <span id="model-status" class="model-status" hidden></span>
-                    <button type="button" class="ai-change" id="change-model">Change</button>
-                </div>
+                <span class="ai-mark"><img src="{{ static_url('/icons/markletto/ai.svg') }}" alt=""></span>
+                <span id="panel-title" hidden></span>
             </div>
             <div class="header-actions">
-                <button type="button" class="ai-clear" id="clear" title="Clear conversation and context">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/></svg><span>Clear</span>
+                <button type="button" id="clear" class="icon-button clear-button" title="Clear conversation" hidden>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-trash"/></svg><span>Clear</span>
                 </button>
-                <button type="button" class="ai-icon" id="close" aria-label="Close AI panel" title="Close (Esc)">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                <button type="button" id="close" class="icon-button close-button" aria-label="Close AI panel" title="Close">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-close"/></svg>
                 </button>
             </div>
         </header>
-        <div class="ai-context" id="context" hidden>
+        <section class="ai-context" id="context" hidden>
             <div class="context-heading">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21c3 0 7-2 7-9V5H2v8h5c0 3-1 5-4 6zm12 0c3 0 7-2 7-9V5h-8v8h5c0 3-1 5-4 6z"/></svg>
-                Selected text
-                <button type="button" id="remove-context" class="ai-icon mini" aria-label="Remove selected context" title="Delete context">×</button>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-quote"/></svg>
+                <span>Selected text</span>
+                <button type="button" id="remove-context" class="icon-button context-remove" title="Delete context" aria-label="Delete context">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-close"/></svg>
+                </button>
             </div>
             <blockquote id="context-text"></blockquote>
-        </div>
-        <div class="ai-scroll">
+        </section>
+        <p class="ai-intro" id="intro" hidden>Hey! I'm your writing companion in Markletto.<br>
+I can help you find the right words, refine your writing<br>
+style, or turn a rough idea into something great.<br>
+Let's create something worth reading! ✨</p>
+        <div class="ai-scroll" id="history-scroll" hidden>
             <div class="ai-history" id="history" role="log" aria-label="Conversation" aria-live="polite"></div>
-            <div class="ai-notice" id="notice" hidden>
-                <p id="notice-text"></p>
-                <div class="ai-progress" id="progress" role="progressbar" aria-label="Model loading"
-                     aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
-            </div>
         </div>
+        <div class="ai-notice" id="notice" role="status" hidden>
+            <p id="notice-text"></p>
+        </div>
+        <section class="ai-lifecycle" id="lifecycle" hidden aria-live="polite">
+            <div class="lifecycle-top">
+                <div>
+                    <p class="lifecycle-model" id="loading-model"></p>
+                    <p class="lifecycle-label" id="loading-label">Downloading model…</p>
+                </div>
+                <span class="lifecycle-percent" id="percent">0%</span>
+            </div>
+            <div class="progress-track" id="progress" role="progressbar" aria-label="Model progress"
+                 aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
+        </section>
+        <section class="ai-error" id="error-box" hidden role="status">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-alert"/></svg>
+            <div><strong id="error-title">Couldn't load this model</strong><p id="error-description"></p></div>
+        </section>
         <section class="ai-picker" id="picker" hidden aria-labelledby="picker-title">
-            <div class="ai-picker-heading">
-                <h3 id="picker-title">Choose a model</h3>
-                <span class="ai-free-space" role="status">Free space: <strong id="free-space">Unknown</strong></span>
+            <div class="picker-heading ai-picker-heading">
+                <h2 id="picker-title">Choose a model</h2>
+                <span class="free-space ai-free-space" role="status">Free space: <strong id="free-space">Unknown</strong></span>
             </div>
             <div class="ai-model-list" id="model-list" role="radiogroup" aria-labelledby="picker-title"></div>
             <p class="ai-space-warning" id="space-warning" role="status" hidden></p>
             <p class="ai-picker-error" id="picker-error" role="status" hidden></p>
-            <div class="ai-picker-actions">
-                <button type="button" class="ai-cancel" id="cancel-change" hidden>Cancel</button>
-                <button type="button" class="ai-install" id="install" disabled>Install</button>
+            <div class="picker-actions ai-picker-actions">
+                <button class="control ai-cancel" id="cancel-change" type="button" hidden>Cancel</button>
+                <button class="control primary ai-install" id="install" type="button" disabled>Install</button>
             </div>
         </section>
-        <div id="generating-label" class="ai-generating" role="status" hidden>Generating…</div>
-        <form class="ai-composer" id="composer">
-            <div class="ai-input-wrap">
-                <textarea id="prompt" rows="1" aria-label="AI prompt" placeholder="What would you like to write?"></textarea>
-                <button class="ai-submit" type="submit" id="send" aria-label="Send prompt" disabled>
-                    <img id="send-icon" src="{{ static_url('/icons/markletto/send.svg') }}"
+        <footer id="chat-footer" class="chat-footer">
+            <div class="composer-toolbar" id="model-label" data-status="idle">
+                <button type="button" id="change-model" class="model-chip" aria-label="Change model">
+                    <span class="status-dot"></span><span id="model-name"></span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-down"/></svg>
+                </button>
+                <span id="generating-label" class="generating-label" role="status" hidden>Generating…</span>
+            </div>
+            <form class="ai-composer" id="composer">
+                <textarea id="prompt" rows="1" aria-label="AI message" placeholder="Ask AI anything..."></textarea>
+                <button type="submit" class="send-button ai-submit" id="send" title="Send" aria-label="Send prompt" disabled>
+                    <img id="send-icon" src="{{ static_url('/icons/markletto/arrow-up.svg') }}"
                          data-stop-icon="{{ static_url('/icons/markletto/stop.svg') }}" alt="">
                 </button>
-            </div>
-            <div class="composer-footer">
-                <span id="hint" data-prompt-counter>Runs locally in your browser</span>
-                <span id="shortcut">Enter to send</span>
-            </div>
-        </form>
+            </form>
+        </footer>
     </section>
     <template id="model-delete-button">
-        <button class="ai-icon ai-model-trash" type="button" title="Delete model" aria-label="Delete model">
+        <button class="icon-button ai-model-trash" type="button" title="Delete model" aria-label="Delete model">
             <svg class="ai-trash-glyph" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6m4-6v6"/>
             </svg>
         </button>
     </template>
-    <dialog id="delete-confirm" class="ai-delete-dialog" aria-labelledby="delete-title">
-        <h3 id="delete-title">Delete downloaded model?</h3>
+    <template id="message-copy-button">
+        <button class="icon-button message-copy" type="button" title="Copy" aria-label="Copy response">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-copy"/></svg>
+            <span class="copy-label" hidden>Copied</span>
+        </button>
+    </template>
+    <dialog id="delete-confirm" class="delete-dialog ai-delete-dialog" aria-labelledby="delete-title">
+        <div class="delete-heading"><h2 id="delete-title">Delete downloaded model?</h2></div>
         <p id="delete-description"></p>
-        <form method="dialog" class="ai-picker-actions">
-            <button type="submit" class="ai-cancel" value="cancel">Cancel</button>
-            <button type="submit" class="ai-install ai-delete-confirm" value="delete">Delete</button>
+        <form method="dialog" class="picker-actions ai-picker-actions">
+            <button type="submit" class="control ai-cancel" value="cancel">Cancel</button>
+            <button type="submit" class="control danger ai-install ai-delete-confirm" value="delete">Delete</button>
         </form>
     </dialog>
     {% endif %}

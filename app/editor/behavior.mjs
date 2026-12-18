@@ -1,11 +1,14 @@
 import {Fragment, Slice} from "prosemirror-model";
 import {EditorState, Plugin, Selection, TextSelection} from "prosemirror-state";
 import {baseKeymap, chainCommands, createParagraphNear, liftEmptyBlock, newlineInCode, splitBlock} from "prosemirror-commands";
-import {closeHistory, history, redo, undo} from "prosemirror-history";
+import {closeHistory} from "prosemirror-history";
 import {keymap} from "prosemirror-keymap";
-import {splitListItem} from "prosemirror-schema-list";
+import {liftListItem, sinkListItem, splitListItem} from "prosemirror-schema-list";
 import {parseMarkdown, schema} from "./markdown.mjs";
+import {normalizeCodeLanguage, paramsForLanguage} from "./code-block.mjs";
+import {continuationPlugin} from "./continuation.mjs";
 import {deleteImageBlock} from "./images.mjs";
+import {createHistoryPlugin, historyShortcutPlugin, historyTrackerPlugin} from "./undo-history.mjs";
 
 const {paragraph, heading, blockquote, bullet_list, ordered_list, list_item, horizontal_rule, hard_break} = schema.nodes;
 const MAX_SOURCE = 200_000;
@@ -23,8 +26,17 @@ function blockShortcut($cursor) {
     const text = node.textContent;
     const headings = /^(#{1,4}) $/.exec(text);
     const order = /^(\d{1,9})[.)] $/.exec(text);
+    const fence = /^(`{3,}|~{3,})([A-Za-z0-9+#._-]*)\s$/.exec(text);
     let replacement, cursorOffset;
-    if (headings) {
+    const blockParent = $cursor.node(-1);
+    const blockIndex = $cursor.index(-1);
+    const nextBlock = blockParent.maybeChild(blockIndex + 1);
+    if (fence) {
+        replacement = schema.nodes.code_block.create({
+            params: paramsForLanguage(normalizeCodeLanguage(fence[2])),
+        });
+        cursorOffset = 1;
+    } else if (headings) {
         replacement = heading.create({level: headings[1].length});
         cursorOffset = 1;
     } else if (text === "> ") {
@@ -36,7 +48,10 @@ function blockShortcut($cursor) {
         replacement = type.create(attrs, list_item.create(null, paragraph.create()));
         cursorOffset = 3;
     } else if (/^(?:---|--- |[*]{3} |_{3} )$/.test(text)) {
-        replacement = Fragment.fromArray([horizontal_rule.create(), paragraph.create()]);
+        const reuseNext = nextBlock?.type === paragraph && nextBlock.childCount === 0;
+        replacement = Fragment.fromArray(reuseNext
+            ? [horizontal_rule.create()]
+            : [horizontal_rule.create(), paragraph.create()]);
         cursorOffset = 2;
     } else {
         return null;
@@ -48,6 +63,25 @@ function blockShortcut($cursor) {
     return state => {
         const tr = state.tr.replaceWith(from, $cursor.after(), content);
         return tr.setSelection(TextSelection.create(tr.doc, from + cursorOffset));
+    };
+}
+
+function fenceEnterShortcut($cursor) {
+    const node = $cursor.parent;
+    if (node.type !== paragraph || $cursor.parentOffset !== node.content.size) return null;
+    if (node.childCount > 1 || !node.firstChild?.isText || node.firstChild.marks.length) return null;
+    const fence = /^(`{3,}|~{3,})([A-Za-z0-9+#._-]*)$/.exec(node.textContent);
+    if (!fence) return null;
+    const from = $cursor.before();
+    const index = $cursor.index(-1);
+    const block = schema.nodes.code_block.create({
+        params: paramsForLanguage(normalizeCodeLanguage(fence[2])),
+    });
+    const content = Fragment.from(block);
+    if (!$cursor.node(-1).canReplace(index, index + 1, content)) return null;
+    return state => {
+        const tr = state.tr.replaceWith(from, $cursor.after(), content);
+        return tr.setSelection(TextSelection.create(tr.doc, from + 1));
     };
 }
 
@@ -121,12 +155,31 @@ function plainContent(text) {
     return Fragment.fromArray(parts);
 }
 
+function plainDocument(doc) {
+    let plain = true;
+    doc.forEach(block => {
+        if (block.type !== paragraph) {
+            plain = false;
+            return;
+        }
+        block.descendants(node => {
+            if (node.isText) {
+                if (node.marks.length) plain = false;
+            } else if (!["soft_break", "hard_break"].includes(node.type.name)) {
+                plain = false;
+            }
+        });
+    });
+    return plain;
+}
+
 export function pasteMarkdown(view, input) {
     if (!input || input.length > MAX_SOURCE) return false;
     const {state} = view;
     const text = input.replace(/\r\n?/g, "\n").replace(/\u0000/g, "\uFFFD");
     if (state.selection.$from.parent.type.spec.code) {
         view.dispatch(closeHistory(state.tr.insertText(text)));
+        view.dispatch(closeHistory(view.state.tr));
         return true;
     }
     const plain = plainContent(text);
@@ -134,6 +187,7 @@ export function pasteMarkdown(view, input) {
     const literal = state.tr.replaceSelection(plainSlice);
     if (!text.trim()) {
         view.dispatch(closeHistory(literal));
+        view.dispatch(closeHistory(view.state.tr));
         return true;
     }
     const converted = parseMarkdown(text);
@@ -145,7 +199,21 @@ export function pasteMarkdown(view, input) {
         desired.insert(desired.doc.content.size, paragraph.create());
         desired.setSelection(TextSelection.atEnd(desired.doc));
     }
+    const serviceTail = node => node?.type === paragraph && node.childCount === 0;
+    if (plainDocument(converted)) {
+        // Plain text has no Markdown conversion step; paste it atomically so
+        // one Undo removes the whole inserted text, including line breaks.
+        if (serviceTail(state.doc.lastChild) && !serviceTail(desired.doc.lastChild)) {
+            desired.insert(desired.doc.content.size, paragraph.create());
+        }
+        view.dispatch(closeHistory(desired));
+        view.dispatch(closeHistory(view.state.tr));
+        return true;
+    }
     view.dispatch(closeHistory(literal));
+    if (serviceTail(view.state.doc.lastChild) && !serviceTail(desired.doc.lastChild)) {
+        desired.insert(desired.doc.content.size, paragraph.create());
+    }
     if (!view.state.doc.eq(desired.doc)) {
         // The two alternatives were built against the same selection. Replace their
         // minimal differing range using the engine's diff, including block boundaries.
@@ -159,6 +227,9 @@ export function pasteMarkdown(view, input) {
         }
         tr.setSelection(Selection.fromJSON(tr.doc, desired.selection.toJSON()));
         finishFormatting(view, tr);
+    } else {
+        // Markdown that normalises to the same document is still one operation.
+        view.dispatch(closeHistory(view.state.tr));
     }
     return true;
 }
@@ -166,6 +237,19 @@ export function pasteMarkdown(view, input) {
 const breakLine = (state, dispatch) => {
     if (!state.selection.$from.parent.isTextblock) return false;
     if (dispatch) dispatch(state.tr.replaceSelectionWith(hard_break.create(), false).scrollIntoView());
+    return true;
+};
+
+export const fenceEnter = (state, dispatch, view) => {
+    if (!state.selection.empty || state.selection.$from.parent.type !== paragraph) return false;
+    const transform = fenceEnterShortcut(state.selection.$from);
+    if (!transform) return false;
+    if (!dispatch) return true;
+    const conversion = closeHistory(transform(state).scrollIntoView());
+    dispatch(conversion);
+    // Keep the conversion separate from both the typed fence and later typing,
+    // matching the two-step history used by the other Markdown shortcuts.
+    dispatch(closeHistory(view ? view.state.tr : state.tr));
     return true;
 };
 
@@ -194,13 +278,17 @@ const markdownInput = new Plugin({
 
 export function createEditorState(doc) {
     return EditorState.create({doc, plugins: [
-        history(),
+        historyShortcutPlugin(),
+        createHistoryPlugin(),
+        continuationPlugin(),
+        historyTrackerPlugin(),
         markdownInput,
         keymap({
-            "Mod-z": undo, "Shift-Mod-z": redo, "Mod-y": redo,
             Backspace: deleteImageBlock, Delete: deleteImageBlock,
-            Enter: chainCommands(newlineInCode, createParagraphNear, splitListItem(list_item), liftEmptyBlock, splitBlock),
+            Enter: chainCommands(fenceEnter, newlineInCode, createParagraphNear, splitListItem(list_item), liftEmptyBlock, splitBlock),
             "Shift-Enter": chainCommands(newlineInCode, breakLine),
+            Tab: sinkListItem(list_item),
+            "Shift-Tab": liftListItem(list_item),
         }),
         keymap(baseKeymap),
     ]});

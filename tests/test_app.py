@@ -53,23 +53,50 @@ async def test_home_renders_markletto_without_database(client):
     assert re.search(r'<textarea id="author-name"[^>]*maxlength="50"[^>]*>', article_form)
     assert len(re.findall(r"<textarea\b", article_form)) == 2
     assert 'type="hidden" id="content" name="content"' in article_form
-    assert re.findall(r'<button type="submit"[^>]*>(.*?)</button>', article_form) == ["Publish"]
+    publish = re.search(r'<button type="submit" id="publish-button"[^>]*>([\s\S]*?)</button>', article_form)
+    assert publish and '<span id="publish-label">Publish</span>' in publish[1]
+    assert 'href="#i-publish"' in publish[1] and " disabled" in publish[0]
     assert "Save draft" not in response.text
     assert "My drafts" not in response.text
     assert '<body class="mk-ui min-h-screen markletto-editor" data-theme="dark">' in response.text
     for placeholder in ("Title", "Your name"):
         assert f'placeholder="{placeholder}"' in response.text
-    assert 'id="editor-ai"' in response.text and "/icons/markletto/ai-button.svg" in response.text
+    assert 'id="editor-ai"' in response.text and '<use href="#i-sparkles"/>' in response.text
+    assert "ai-button.svg" not in response.text
     assert 'id="editor-theme"' in response.text and 'aria-pressed="false"' in response.text
+    nav = re.search(r'<nav class="bottom-navigation" id="bottom-navigation"[\s\S]*?</nav>', response.text)[0]
+    assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', nav) == [
+        "publish-button", "editor-ai", "editor-theme",
+    ]
+    assert nav.index('id="publish-button"') < nav.index('class="nav-divider"')
+    assert nav.index('class="nav-divider"') < nav.index('id="editor-ai"')
+    assert nav.index('id="editor-ai"') < nav.index('id="editor-theme"')
+    assert "editor-top-controls" not in response.text
+    for symbol in ("i-publish", "i-save", "i-moon", "i-sun"):
+        assert f'<symbol id="{symbol}"' in response.text
+
+
+@pytest.mark.anyio
+async def test_editor_code_editor_gets_a_style_nonce_without_weakening_scripts(client):
+    page = await client.get("/")
+    nonce = re.search(r'id="visual-editor" data-csp-nonce="([^"]+)"', page.text)[1]
+    policy = page.headers["content-security-policy"]
+    assert f"style-src 'self' 'nonce-{nonce}'" in policy
+    assert "style-src-attr 'unsafe-inline'" in policy
+    assert "script-src 'self';" in policy and "'unsafe-eval'" not in policy
+    assert "'unsafe-inline'" not in policy.split("style-src-attr")[0]
+    assert 'id="code-settings"' in page.text
+    assert re.search(r'<script type="application/json" id="editor-code-settings">\[\]</script>', page.text)
 
 
 @pytest.mark.anyio
 async def test_editor_keeps_only_the_three_primary_controls(client):
     page = await client.get("/")
-    controls = re.search(r'<div class="control-row">[\s\S]*?</div>', page.text)[0]
+    controls = re.search(r'<nav class="bottom-navigation"[\s\S]*?</nav>', page.text)[0]
     assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', controls) == [
         "publish-button", "editor-ai", "editor-theme",
     ]
+    assert "editor-top-controls" not in page.text and "control-row" not in page.text
     for obsolete in (
         "Article tools", "Preview", "New article", "Copy link",
         'id="draft-preview"', "data-preview-url",
@@ -85,8 +112,8 @@ async def test_local_ai_worker_is_served_with_a_separate_policy(client):
     assert 'id="model-dialog"' not in page.text and "Create local magic" not in page.text
     assert re.search(r'<section\b[^>]*id="picker"[^>]*hidden', page.text)
     assert re.search(r'<div\b[^>]*id="model-list"[^>]*role="radiogroup"', page.text)
-    assert 'id="install" disabled>Install</button>' in page.text
-    assert 'id="cancel-change" hidden>Cancel</button>' in page.text
+    assert re.search(r'<button\b[^>]*id="install"[^>]*disabled>Install</button>', page.text)
+    assert re.search(r'<button\b[^>]*id="cancel-change"[^>]*hidden>Cancel</button>', page.text)
     assert "wasm-unsafe-eval" not in page.headers["content-security-policy"]
     assert "huggingface.co" not in page.headers["content-security-policy"]
     worker = await client.get("/static/editor/local-ai-worker.js")
@@ -109,10 +136,20 @@ async def test_editor_mounts_inline_upload_and_hidden_format_toolbar(client):
     ]
     assert re.search(r'<template data-image-slot-template>[\s\S]*?data-pick-image type="button">Add image</button>', page.text)
     assert 'role="toolbar" aria-label="Text formatting" hidden' in page.text
-    assert re.findall(r'data-mark="([^"]+)"', page.text) == ["strong", "em", "strike", "link", "code"]
+    assert re.findall(r'data-mark="([^"]+)"', page.text) == ["strong", "em", "strike", "underline", "link"]
+    assert re.findall(r'data-block-style="([^"]+)"', page.text) == ["paragraph", "h1", "h2", "h3", "h4"]
+    toolbar = re.search(r'<div class="floating-toolbar"[\s\S]*?<div class="editor-link"', page.text)[0]
+    assert re.findall(r'data-label="([^"]+)"', toolbar) == [
+        "Paragraph", "Heading 1", "Heading 2", "Heading 3", "Heading 4",
+    ]
+    assert toolbar.index('class="type-picker"') < toolbar.index('data-mark="strong"')
+    assert toolbar.index('data-mark="link"') < toolbar.index('data-ai-edit')
+    assert toolbar.count('class="format-divider"') == 2
+    assert "Inline code" not in toolbar
     gate = re.search(r'<button\b[^>]*data-ai-edit[^>]*>', page.text)[0]
     assert all(attribute in gate for attribute in ('aria-label="Edit with AI"', 'aria-controls="ask-ai"', "disabled"))
-    assert re.search(r'<section id="ask-ai" class="ask-ai"[^>]*role="dialog"[^>]*aria-labelledby="ai-title"[^>]*hidden', page.text)
+    assert "format-ai" in gate and 'href="#i-sparkles"' in page.text
+    assert re.search(r'<section id="ask-ai" class="ask-ai"[^>]*role="dialog"[^>]*aria-label="AI writing assistant"[^>]*hidden', page.text)
     assert 'id="ai-backdrop"' in page.text and "data-prompt-backdrop" in page.text
     for part in ("Ask AI", 'id="model-name"', 'id="change-model"', 'id="clear"', 'id="close"',
                  'id="context"', 'id="history"', 'id="prompt"', 'id="send"'):
@@ -123,12 +160,29 @@ async def test_editor_mounts_inline_upload_and_hidden_format_toolbar(client):
 async def test_editor_block_menu_matches_handoff_and_keeps_ai_inactive(client):
     page = await client.get("/")
     assert re.findall(r'data-block-kind="([^"]+)"', page.text) == [
-        "text", "heading-1", "heading-2", "heading-3", "heading-4", "image",
-        "quote", "bullet-list", "numbered-list", "divider",
+        "text", "heading-1", "heading-2", "heading-3", "heading-4",
+        "bullet-list", "numbered-list", "quote", "image", "code", "divider",
     ]
-    assert 'aria-haspopup="menu" aria-controls="editor-add-menu" aria-expanded="false"' in page.text
-    assert 'id="editor-add-menu" role="menu" aria-label="Add block" hidden' in page.text
-    assert re.search(r'<button class="menu-item magic-item"[^>]*disabled[^>]*>[\s\S]*?Generate with AI', page.text)
+    assert 'aria-haspopup="dialog" aria-controls="editor-add-menu" aria-expanded="false"' in page.text
+    picker = page.text[page.text.index('<section class="block-picker"'):page.text.index('<div class="block-drop-indicator"')]
+    assert re.search(r'id="editor-add-menu" role="dialog" aria-modal="false" aria-label="Add a block" hidden', picker)
+    assert 'placeholder="Filter blocks..."' in picker and 'aria-label="Filter blocks"' in picker
+    assert picker.count('class="block-group"') == 2
+    assert picker.index('aria-label="Text"') < picker.index('aria-label="Media &amp; blocks"')
+    assert ">Text</h2>" in picker and ">Media &amp; blocks</h2>" in picker
+    assert picker.index('id="editor-block-results"') < picker.index('class="block-picker-footer"')
+    assert 'No matching blocks' in picker and 'Filter blocks...' in picker
+    assert 'class="block-shortcut">#</span>' in picker
+    assert 'class="block-shortcut">####</span>' in picker
+    assert 'class="block-shortcut">1.</span>' in picker
+    assert 'class="block-shortcut">&gt;</span>' in picker
+    assert picker.count('class="block-shortcut"') == 7
+    assert "Close menu" not in picker and "Generate with AI" not in picker
+    assert re.search(
+        r'<button class="block-ai-action"[^>]*data-local-ai-gate[^>]*data-ai-generate[^>]*disabled[^>]*>'
+        r'[\s\S]*?href="#i-sparkles"[\s\S]*?<span>Ask AI</span>',
+        picker,
+    )
 
 
 @pytest.mark.anyio
@@ -139,13 +193,13 @@ async def test_editor_exposes_mobile_controls_and_modals_without_duplicate_ids(c
     assert 'data-delete-block' in page.text and 'aria-label="Delete block"' in page.text
     assert 'data-cancel-link' in page.text
     assert 'data-add-menu-backdrop' in page.text and 'data-prompt-backdrop' in page.text
-    controls = re.search(r'<div class="control-row">[\s\S]*?</div>', page.text)[0]
+    controls = re.search(r'<nav class="bottom-navigation"[\s\S]*?</nav>', page.text)[0]
     assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', controls) == [
         "publish-button", "editor-ai", "editor-theme",
     ]
     mobile_add = re.search(r'<button\b[^>]*data-mobile-add-block[^>]*>', page.text)[0]
     assert all(attribute in mobile_add for attribute in (
-        'aria-label="Add block"', 'aria-haspopup="menu"',
+        'aria-label="Add block"', 'aria-haspopup="dialog"',
         'aria-controls="editor-add-menu"', 'aria-expanded="false"',
     ))
     css = (await client.get("/static/css/design-system.css")).text
@@ -164,29 +218,11 @@ async def test_home_references_served_static_assets(client):
         "css/design-system.css",
         "editor/visual-editor.css",
         "editor/visual-editor.js",
-        "icons/markletto/ai-button.svg",
-        "icons/markletto/ai-small.svg",
         "icons/markletto/ai.svg",
-        "icons/markletto/bold.svg",
-        "icons/markletto/bullet-list.svg",
         "icons/markletto/close.svg",
-        "icons/markletto/code.svg",
-        "icons/markletto/divider.svg",
         "icons/markletto/drag-handle.svg",
-        "icons/markletto/heading-1.svg",
-        "icons/markletto/heading-2.svg",
-        "icons/markletto/heading-3.svg",
-        "icons/markletto/heading-4.svg",
-        "icons/markletto/image.svg",
-        "icons/markletto/italic.svg",
-        "icons/markletto/link.svg",
-        "icons/markletto/moon.svg",
-        "icons/markletto/numbered-list.svg",
-        "icons/markletto/paragraph.svg",
         "icons/markletto/plus.svg",
-        "icons/markletto/quote.svg",
-        "icons/markletto/send.svg",
-        "icons/markletto/strikethrough.svg",
+        "icons/markletto/arrow-up.svg",
         "js/editor-theme.js",
         "js/drafts.js",
     }
@@ -205,11 +241,15 @@ async def test_design_system_serves_local_fonts_icons_and_licenses(client):
     assert ".mk-ui" in css.text and '[data-theme="light"]' in css.text
     assert "color-scheme: dark" in css.text
     assert "fonts.googleapis" not in css.text and "@import" not in css.text
-    assert ".mk-ui .ask-ai" in css.text and "width: min(560px" in css.text and "position: fixed" in css.text
-    assert ".mk-ui .ask-ai .ai-change" in css.text and "color: var(--ai-text)" in css.text
+    assert ".mk-ui .ask-ai" in css.text and "--ai-panel-w: 548px" in css.text and "position: fixed" in css.text
+    assert ".mk-ui .ask-ai .model-chip" in css.text and "background: var(--ai-blue)" in css.text
     assert '@media (max-width: 768px)' in css.text
-    assert 'data-state="loading"' in css.text and 'data-state="installing"' in css.text
-    assert 'data-state="error"' in css.text and 'data-state="generating"' in css.text
+    assert 'data-chat="true"' in css.text and 'data-has-history="true"' in css.text
+    assert 'data-resized="true"' in css.text and 'data-state="generating"' in css.text
+    assert "--dock-height: 56px" in css.text and "--dock-gap: 12px" in css.text
+    assert ".markletto-editor .bottom-navigation" in css.text and "width: max-content" in css.text
+    assert "var(--dock-clearance)" in css.text and "--dock-bottom: max(24px" in css.text
+    assert "ai-button.svg" not in css.text and "ai-toggle::before" not in css.text
     urls = re.findall(r'url\("(\.\./fonts/[^"]+\.woff2)"\)', css.text)
     assert set(urls) == {
         f"../fonts/noto-sans/{subset}-{style}.woff2"
@@ -220,7 +260,7 @@ async def test_design_system_serves_local_fonts_icons_and_licenses(client):
         response = await client.get("/static/" + path.removeprefix("../"))
         assert response.status_code == 200 and response.content.startswith(b"wOF2")
         assert response.headers["content-type"] == "font/woff2"
-    for path in ("ai.svg", "moon.svg", "sun.svg", "plus.svg", "send.svg"):
+    for path in ("ai.svg", "plus.svg", "arrow-up.svg", "stop.svg", "close.svg", "drag-handle.svg", "copy.svg", "chevron-down.svg"):
         response = await client.get(f"/static/icons/markletto/{path}")
         assert response.status_code == 200 and b"<svg" in response.content
         assert response.headers["content-type"] == "image/svg+xml"
@@ -264,13 +304,16 @@ async def test_editor_appearance_follows_settings(monkeypatch, ai, switcher, the
     ai_button = re.search(r'<button\b[^>]*id="editor-ai"[^>]*>', page.text)[0]
     assert f'data-ai-state="{("idle" if ai == "true" else "disabled")}"' in ai_button
     assert "disabled" in ai_button
-    assert ("Generate with AI" in page.text) == (ai == "true")
+    assert ('class="block-picker-footer"' in page.text) == (ai == "true")
+    assert ("Generate with AI" not in page.text)
     assert ("Create local magic" not in page.text)
     assert ("data-worker-url" in page.text) == (ai == "true")
     assert ("Edit with AI" in page.text) == (ai == "true")
     assert ('id="ask-ai"' in page.text) == (ai == "true")
     assert ('id="editor-theme"' in page.text) == (switcher == "true")
     assert ("js/editor-theme.js" in page.text) == (switcher == "true")
+    if switcher == "true":
+        assert f'href="{"#i-sun" if theme == "light" else "#i-moon"}"' in page.text
 
 
 def test_settings_reject_unknown_editor_theme(monkeypatch):
@@ -317,7 +360,7 @@ async def test_editor_field_limits_follow_settings(monkeypatch):
 async def test_markdown_preview_supports_required_formatting(client):
     source = (
         "# Heading\n\n#### &#8232;First&#8232;Second\n\nEnd&#8232;\n\n"
-        "**bold** and *italic* and ~~strike~~ and \\*literal\\*\n\n> Quote\n\n"
+        "**bold** and *italic* and ~~strike~~ and <u>underline</u> and \\*literal\\*\n\n> Quote\n\n"
         "1. One\n2. Two\n\n- Bullet\n\n[link](https://example.test/)\n\n"
         "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```python\nprint('<x>')\n```\n"
     )
@@ -325,7 +368,8 @@ async def test_markdown_preview_supports_required_formatting(client):
     assert response.status_code == 200
     for html in (
         "<h1>Heading</h1>", "<strong>bold</strong>", "<em>italic</em>",
-        "<s>strike</s>", "*literal*", "<h4><br>\nFirst<br>\nSecond</h4>", "<p>End<br>\n</p>",
+        "<s>strike</s>", "<u>underline</u>", "*literal*", "<h4><br>\nFirst<br>\nSecond</h4>",
+        "<p>End<br>\n</p>",
         "<blockquote>", "<ol>", "<ul>", 'href="https://example.test/"',
         "<table>", "<pre><code", "&lt;x&gt;",
     ):
@@ -345,6 +389,23 @@ async def test_markdown_preview_does_not_render_raw_html_or_unsafe_links(client)
     assert "<b " not in response.text
     assert 'href="javascript:' not in response.text
     assert "<img" not in response.text
+
+
+@pytest.mark.anyio
+async def test_preview_supports_sanitized_underline_without_enabling_raw_html(client):
+    source = (
+        '<u>under</u> and <u>**bold**</u> and `<u>code</u>`\n\n'
+        '<u onclick="x">bad</u>\n\n<U>upper</u>'
+    )
+    response = await client.post("/preview", json={"markdown": source})
+    assert response.status_code == 200
+    assert "<u>under</u>" in response.text
+    assert "<u><strong>bold</strong></u>" in response.text
+    assert "<code>&lt;u&gt;code&lt;/u&gt;</code>" in response.text
+    assert '<u onclick' not in response.text
+    assert "&lt;u onclick=" in response.text
+    assert "<u>upper</u>" not in response.text
+    assert "&lt;U&gt;upper&lt;/u&gt;" in response.text
 
 
 @pytest.mark.anyio

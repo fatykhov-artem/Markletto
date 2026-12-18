@@ -2,14 +2,16 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 async function setup(source) {
-    const [{parseMarkdown, serializeMarkdown}, {createEditorState}, commands, history] = await Promise.all([
-        import("../../app/editor/markdown.mjs"),
-        import("../../app/editor/behavior.mjs"),
-        import("../../app/editor/blocks.mjs"),
-        import("prosemirror-history"),
-    ]);
+    const [{parseMarkdown, serializeMarkdown}, {createEditorState}, {applyHistoryTransaction}, commands, history] =
+        await Promise.all([
+            import("../../app/editor/markdown.mjs"),
+            import("../../app/editor/behavior.mjs"),
+            import("../../app/editor/undo-history.mjs"),
+            import("../../app/editor/blocks.mjs"),
+            import("prosemirror-history"),
+        ]);
     let state = createEditorState(parseMarkdown(source));
-    const view = {get state() { return state; }, dispatch(tr) { state = state.apply(tr); }};
+    const view = {get state() { return state; }, dispatch(tr) { state = applyHistoryTransaction(state, tr); }};
     return {view, commands, history, parseMarkdown, serializeMarkdown};
 }
 
@@ -21,13 +23,13 @@ test("add inserts after the target, reuses an empty block and puts the caret ins
     assert.equal(view.state.doc.child(1).attrs.level, 3);
     assert.equal(view.state.selection.$from.parent, view.state.doc.child(1));
     dispatchBlockChange(view, insertBlock(view.state, 1, "quote"));
-    assert.equal(view.state.doc.childCount, 3);
+    assert.equal(view.state.doc.childCount, 4);
     assert.equal(view.state.doc.child(1).type.name, "blockquote");
     assert.equal(view.state.selection.$from.parent.type.name, "paragraph");
     history.undo(view.state, view.dispatch);
     assert.equal(view.state.doc.child(1).type.name, "heading");
     history.undo(view.state, view.dispatch);
-    assert.equal(view.state.doc.childCount, 2);
+    assert.equal(view.state.doc.childCount, 3);
     history.redo(view.state, view.dispatch);
     history.redo(view.state, view.dispatch);
     assert.equal(view.state.doc.child(1).type.name, "blockquote");
@@ -64,19 +66,25 @@ test("moving top-level blocks preserves whole nodes and serialized order, one un
     );
     const {moveBlock, dispatchBlockChange} = commands;
     const original = view.state.doc;
+    const persisted = doc => parseMarkdown(serializeMarkdown(doc)).toJSON();
+    const withoutService = doc => {
+        const last = doc.lastChild;
+        return last.type.name === "paragraph" && !last.childCount
+            ? doc.copy(doc.content.cut(0, doc.content.size - last.nodeSize)) : doc;
+    };
     assert.equal(moveBlock(view.state, 0, 1), null);
     dispatchBlockChange(view, moveBlock(view.state, 0, original.childCount));
-    assert.ok(view.state.doc.lastChild.eq(original.firstChild));
+    assert.ok(view.state.doc.child(view.state.doc.childCount - 2).eq(original.firstChild));
     dispatchBlockChange(view, moveBlock(view.state, 2, 0));
     assert.ok(view.state.doc.firstChild.eq(original.child(3)));
     const moved = view.state.doc;
-    assert.deepEqual(parseMarkdown(serializeMarkdown(moved)).toJSON(), moved.toJSON());
+    assert.deepEqual(persisted(moved), withoutService(moved).toJSON());
     history.undo(view.state, view.dispatch);
     history.undo(view.state, view.dispatch);
-    assert.deepEqual(view.state.doc.toJSON(), original.toJSON());
+    assert.deepEqual(persisted(view.state.doc), persisted(original));
     history.redo(view.state, view.dispatch);
     history.redo(view.state, view.dispatch);
-    assert.deepEqual(view.state.doc.toJSON(), moved.toJSON());
+    assert.deepEqual(persisted(view.state.doc), persisted(moved));
 });
 
 test("Image creates an editor-only selectable placeholder, without altering persisted Markdown", async () => {

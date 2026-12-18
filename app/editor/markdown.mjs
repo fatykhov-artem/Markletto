@@ -29,9 +29,15 @@ function cell(tag) {
     };
 }
 
+const codeBlock = commonmark.spec.nodes.get("code_block");
+
 const nodes = commonmark.spec.nodes
     .update("doc", {content: "(block | image_placeholder)+"})
     .update("heading", {...commonmark.spec.nodes.get("heading"), content: "inline*"})
+    .update("code_block", {
+        ...codeBlock,
+        attrs: {...codeBlock.attrs, collapse: {default: true}},
+    })
     .update("horizontal_rule", {...commonmark.spec.nodes.get("horizontal_rule"), toDOM: () => ["hr"]})
     .update("image", {
         ...commonmark.spec.nodes.get("image"),
@@ -60,10 +66,32 @@ const marks = commonmark.spec.marks
         toDOM: ({attrs}) => ["a", {href: safeLink(attrs.href), title: attrs.title, rel: "noopener noreferrer"}, 0],
     })
     .addBefore("code", "strike", {toDOM: () => ["s", 0]})
+    .addBefore("code", "underline", {toDOM: () => ["u", 0]})
     .addBefore("code", "literal", {inclusive: false, toDOM: () => ["span", 0]});
 
 export const schema = new Schema({nodes, marks});
 export const markdownIt = new MarkdownIt("commonmark", {html: false}).enable(["table", "strikethrough"]);
+function underlineRule(state, silent) {
+    const src = state.src;
+    const start = state.pos;
+    if (src.charCodeAt(start) !== 0x3c || src.slice(start, start + 3) !== "<u>") return false;
+    const close = src.indexOf("</u>", start + 3);
+    if (close <= start + 3 || close + 4 > state.posMax) return false;
+    if (!silent) {
+        state.push("u_open", "u", 1);
+        const previousPos = state.pos;
+        const previousMax = state.posMax;
+        state.pos = start + 3;
+        state.posMax = close;
+        state.md.inline.tokenize(state);
+        state.pos = previousPos;
+        state.posMax = previousMax;
+        state.push("u_close", "u", -1);
+    }
+    state.pos = close + 4;
+    return true;
+}
+markdownIt.inline.ruler.before("escape", "underline", underlineRule);
 const lineSeparator = "\u2028";
 markdownIt.core.ruler.after("text_join", "editor_line_separator", state => {
     for (const token of state.tokens) {
@@ -90,6 +118,7 @@ const parser = new MarkdownParser(schema, markdownIt, {
         order: Number(token.attrGet("start") ?? 1),
     })},
     s: {mark: "strike"},
+    u: {mark: "underline"},
     softbreak: {node: "soft_break"},
     image: {node: "image", getAttrs: token => ({
         src: token.attrGet("src"),
@@ -199,6 +228,7 @@ const serializer = new MarkdownSerializer({
     ...baseMarks,
     literal: {open: "", close: "", mixable: true},
     strike: {open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true},
+    underline: {open: "<u>", close: "</u>", mixable: true, expelEnclosingWhitespace: true},
     link: {open: "[", close: (_, {attrs}) => `](${dest(attrs.href)}${title(attrs.title)})`},
     code: {
         open: (_, _mark, parent, index) => codeDelimiter(parent.child(index).text || "", true),
@@ -209,6 +239,14 @@ const serializer = new MarkdownSerializer({
 
 export const parseMarkdown = source => parser.parse(source);
 const emptyParagraph = node => node.type === schema.nodes.paragraph && !node.childCount;
+
+function canonicalDisplay(node) {
+    if (node.isText) return node;
+    const children = [];
+    node.forEach(child => children.push(canonicalDisplay(child)));
+    const attrs = node.type === schema.nodes.code_block ? {...node.attrs, collapse: true} : node.attrs;
+    return node.type.create(attrs, Fragment.fromArray(children), node.marks);
+}
 
 function persistable(doc) {
     const blocks = [];
@@ -238,8 +276,9 @@ function canonicalMarks(node) {
 }
 
 export function markdownPreservesDocument(doc) {
-    const persisted = persistable(doc);
-    return canonicalMarks(persisted).eq(canonicalMarks(persistable(parseMarkdown(serializer.serialize(persisted)))));
+    const persisted = canonicalDisplay(persistable(doc));
+    const reopened = canonicalDisplay(persistable(parseMarkdown(serializer.serialize(persistable(doc)))));
+    return canonicalMarks(persisted).eq(canonicalMarks(reopened));
 }
 
 export function openMarkdown(source) {
@@ -250,6 +289,7 @@ export function openMarkdown(source) {
     const initial = persistable(doc);
     return {doc, toMarkdown: current => {
         const content = persistable(current);
-        return content.eq(initial) ? source : serializer.serialize(content);
+        const unchanged = canonicalDisplay(content).eq(canonicalDisplay(initial));
+        return unchanged ? source : serializer.serialize(content);
     }};
 }

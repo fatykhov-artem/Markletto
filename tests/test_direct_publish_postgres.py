@@ -54,7 +54,7 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
         assert 'title="&lt;table&gt;"' in page.text
         assert 'alt="&lt;table&gt;" title="&lt;/table&gt;"' in page.text
         assert "<code>&lt;table&gt;</code>" in page.text
-        assert not any(control in page.text for control in ("Copy link", "New article", "<nav", "<button", "js/article.js"))
+        assert not any(control in page.text for control in ("Copy link", "New article", "<nav", "js/article.js", "data-code-settings"))
         assert "<textarea" not in page.text and "js/drafts.js" not in page.text
         date = re.search(r'<time datetime="([^"]+)"', page.text)[1]
         assert f'<time datetime="{date}">{datetime.fromisoformat(date):%d.%m.%Y}</time>' in page.text
@@ -80,10 +80,12 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
         assert '<button type="submit" id="publish-button"' in editor.text
         assert '<body class="mk-ui min-h-screen markletto-editor" data-theme="dark">' in editor.text
         assert "Save changes" not in editor.text and "Edit article" not in editor.text
-        controls = re.search(r'<div class="control-row">[\s\S]*?</div>', editor.text)[0]
+        controls = re.search(r'<nav class="bottom-navigation"[\s\S]*?</nav>', editor.text)[0]
         assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', controls) == [
             "publish-button", "editor-ai", "editor-theme",
         ]
+        assert '<span id="publish-label">Save</span>' in controls
+        assert 'href="#i-save"' in controls and 'data-state="clean"' in controls
         assert "Article tools" not in editor.text and "draft-preview" not in editor.text
         initial_source = re.search(r'<script type="application/json" id="editor-source">(.*?)</script>', editor.text, re.S)
         assert json.loads(initial_source[1]) == source
@@ -91,7 +93,7 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
         assert '<textarea id="draft-title"' in article_form and 'maxlength="100"' in article_form
         assert '<textarea id="author-name"' in article_form and 'maxlength="50"' in article_form
         assert 'name="content"' in article_form
-        assert '<textarea id="prompt" rows="1" aria-label="AI prompt"' in editor.text
+        assert '<textarea id="prompt" rows="1" aria-label="AI message"' in editor.text
         assert "A &lt;Writer&gt;" in editor.text
 
         assert created.headers["etag"] == '"1"'

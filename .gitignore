@@ -1,30 +1,66 @@
-# AI agents and local configuration
+# Local AI agents, tools and internal development history
 /.ai/
 /.opencode/
+/.superpowers/
+/.worktrees/
 /AGENTS.md
 /opencode.json
 /opencode.jsonc
-/.superpowers/
-/.worktrees/
-docs
+/DEVELOPMENT_WORKFLOW.md
+/docs/
+/markletto-ui/
 
-# Local settings and build/tool caches
+# Secrets and local TLS material
 .env
 .env.*
 !.env.example
 .envrc
 /certs/
-/backups/
-/markletto-ui/
 *.pem
 *.key
 *.p12
 *.pfx
+
+# Python virtual environments and tool caches
 /.venv/
-/var/media/
-/node_modules/
+/venv/
+/env/
 __pycache__/
+*.py[cod]
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 .coverage
+htmlcov/
+*.egg-info/
+
+# Node and frontend build caches
+/node_modules/
+/.cache/
+
+# Local databases, S3-compatible data, uploads and backups
+/var/
+/data/
+/pgdata/
+/postgres-data/
+/minio-data/
+/s3-data/
+/backups/
+/uploads/
+/media/
+*.sqlite
+*.sqlite3
+
+# Logs, temporary files and local IDE settings
 *.log
+/logs/
+/tmp/
+*.tmp
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.code-workspace

@@ -2,8 +2,8 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Table, Text,
-    Uuid, UniqueConstraint, func,
+    JSON, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Table,
+    Text, Uuid, UniqueConstraint, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -41,6 +41,9 @@ class Article(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     author_name: Mapped[str] = mapped_column(String(120), nullable=False)
     markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    code_settings: Mapped[list] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     status: Mapped[str] = mapped_column(String(16), server_default="draft", nullable=False)
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1, nullable=False)
     publish_key_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32))

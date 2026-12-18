@@ -123,7 +123,9 @@ test("pasting Markdown is separately undoable, including the text replaced by th
     assert.equal(state.doc.child(1).type.name, "heading");
     const formatted = state.doc.toJSON();
     assert.ok(undo(state, dispatch));
-    assert.equal(state.doc.textBetween(0, state.doc.content.size, "\n", node =>
+    const contentEnd = state.doc.lastChild.type.name === "paragraph" && !state.doc.lastChild.childCount
+        ? state.doc.content.size - state.doc.lastChild.nodeSize : state.doc.content.size;
+    assert.equal(state.doc.textBetween(0, contentEnd, "\n", node =>
         node.type.name === "hard_break" ? "\n" : ""), `before ${raw} after`);
     const reopened = parseMarkdown((await codec()).serializeMarkdown(state.doc));
     assert.equal(reopened.childCount, 1, "undone Markdown must not reopen as formatted blocks");

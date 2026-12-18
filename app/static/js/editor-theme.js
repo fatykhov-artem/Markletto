@@ -10,7 +10,15 @@
 
     document.addEventListener("DOMContentLoaded", () => {
         const button = document.getElementById("editor-theme");
-        const syncButton = () => button.setAttribute("aria-pressed", String(root.dataset.theme === "light"));
+        const icon = typeof button?.querySelector === "function" ? button.querySelector("#theme-icon") : null;
+        const syncButton = () => {
+            const light = root.dataset.theme === "light";
+            const label = light ? "Dark theme" : "Light theme";
+            button.setAttribute("aria-pressed", String(light));
+            button.setAttribute("aria-label", label);
+            button.setAttribute("title", label);
+            icon?.setAttribute("href", light ? "#i-sun" : "#i-moon");
+        };
         syncButton();
         button.addEventListener("click", () => {
             const theme = root.dataset.theme === "light" ? "dark" : "light";

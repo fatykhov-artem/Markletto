@@ -8,9 +8,11 @@ const source = () => readFileSync(join(__dirname, "../../app/static/js/editor-th
 
 function openEditor({ defaultTheme = "dark", storage, blocked = false }) {
     const body = { dataset: { theme: defaultTheme } };
+    const icon = {setAttribute(name, value) { this[name] = value; }};
     const button = {
         setAttribute(name, value) { this[name] = value; },
         addEventListener(_type, listener) { this.click = listener; },
+        querySelector: selector => selector === "#theme-icon" ? icon : null,
     };
     const document = {
         body,
@@ -26,19 +28,24 @@ function openEditor({ defaultTheme = "dark", storage, blocked = false }) {
     };
     runInNewContext(source(), { document, localStorage });
     document.ready();
-    return { body, button };
+    return { body, button, icon };
 }
 
 test("clicking the editor theme switcher changes and restores the local preference", () => {
     const storage = new Map();
-    const { body, button } = openEditor({ storage });
+    const { body, button, icon } = openEditor({ storage });
     assert.equal(body.dataset.theme, "dark");
     assert.equal(button["aria-pressed"], "false");
+    assert.equal(button["aria-label"], "Light theme");
+    assert.equal(icon.href, "#i-moon");
     button.click();
     assert.equal(body.dataset.theme, "light");
     assert.equal(button["aria-pressed"], "true");
+    assert.equal(button["aria-label"], "Dark theme");
+    assert.equal(icon.href, "#i-sun");
     const reloaded = openEditor({ storage });
     assert.equal(reloaded.body.dataset.theme, "light");
+    assert.equal(reloaded.icon.href, "#i-sun");
     reloaded.button.click();
     assert.equal(openEditor({ storage }).body.dataset.theme, "dark");
 });

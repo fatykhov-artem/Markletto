@@ -1,37 +1,41 @@
 # Markletto
 
-Markletto v0.1.0 is a small, registration-free Markdown publishing app inspired by [Telegraph](https://telegra.ph/). Write an article in the visual editor and publish it at a permanent URL.
+Markletto is a small, registration-free Markdown publishing app inspired by [Telegraph](https://telegra.ph/). Write in a visual editor and publish an article at a permanent public URL. The first public release is **v0.0.1** (pre-release MVP).
 
 ## Features
 
-- The visual editor formats Markdown as you type or paste. Undo restores the literal text of an automatic conversion; redo reapplies it. Published pages support tables and highlighted code.
-- Select text to open the formatting toolbar for bold, italic, strikethrough, links, or inline code. Use **+** beside a block to add one, or drag its handle to reorder the article. Undo and redo apply to formatting and block changes.
-- Choose **Image** in the **+** menu to open the file picker. If you cancel, use **Add image** in the block to retry. Uploaded images appear at column width and are visible to readers only after publication.
-- Existing uploaded PNG, JPEG, and WebP images remain available in articles. The upload API validates and stores files locally and makes them available to readers only when a published article references them.
-- Edit on the public URL in the browser that owns the article. **Publish** updates the article without changing its link or original publication date. Other readers see only the published version.
-- First publication retries reuse one idempotency key, so a lost response does not create a duplicate article or lose the newly issued author cookie. Republishing checks the loaded article version; a change made in another tab is reported as a conflict and the local edits remain in the editor instead of being overwritten silently.
-- The editor warns about unsaved changes when the browser supports the warning. Published pages include server-rendered Open Graph metadata.
+- Visual Markdown editor built on ProseMirror: headings, bold, italic, strikethrough, underline, links, lists, quotes, tables, images, horizontal rules, and fenced code blocks with syntax highlighting and copy/expand controls.
+- Block menu (`+`) for inserting blocks, block drag/reorder, a formatting toolbar, and undo/redo with up to 100 logical operations.
+- Image uploads with PNG, JPEG, and WebP validation. Images are stored locally and become publicly readable only after publication.
+- Permanent public article URLs with server-rendered title, description, canonical URL, and Open Graph metadata.
+- Owner editing on the public URL using a browser cookie; no accounts or passwords.
+- First-publication idempotency and versioned updates with conflict detection.
+- Light and dark themes for the editor and public article pages.
+- Optional local AI writing assistant powered by WebLLM in the browser, with an embedded model catalog and install/delete management.
+- Responsive mobile and desktop editor, including a mobile bottom sheet for the AI panel and touch-friendly block controls.
 
-The stack is Python, FastAPI, Uvicorn, SQLAlchemy, psycopg, PostgreSQL, Alembic, Jinja2, Tailwind CSS, and JavaScript with ProseMirror. Markdown rendering uses markdown-it-py, nh3, and Pygments; image validation uses Pillow.
+## Technology stack
 
-After changing `app/editor/` or its dependencies, run `npm ci` and `npm run build:editor`. This regenerates the editor assets and third-party notices in `app/static/editor/` and the local AI worker in `app/editor_runtime/`. Docker serves both without a Node.js runtime.
+- **Backend:** Python 3.12+, FastAPI, Uvicorn, SQLAlchemy 2, psycopg 3, PostgreSQL, Alembic, Jinja2.
+- **Markdown and media:** markdown-it-py, nh3, Pygments, Pillow.
+- **Frontend:** vanilla JavaScript, ProseMirror, CodeMirror 6, Tailwind CSS 4, Lucide SVG icons, Noto Sans font.
+- **Optional local AI:** WebLLM 0.2.89 in a dedicated Web Worker, with a pinned model catalog.
+- **Tooling:** `uv` for Python, Node.js and npm for frontend builds, Docker Compose for the local stack.
 
-## Local AI models
+## System requirements
 
-Open the **Ask AI** panel from the top AI button. When no model is selected, choose one from the embedded model catalog and click **Install** (or **Use model** for a cached model). The model runs in the browser with WebLLM; article content is not sent to an AI service. The initial download fetches the pinned model files from Hugging Face and GitHub and then initializes automatically. Model files are reused from the browser cache when available; opening the editor never starts a download or resumes a model.
+- **Docker Compose path:** Docker with Compose v2, and a modern browser with Web Locks support. A locally trusted HTTPS certificate for `localhost` is required for publishing (the app serves HTTPS on loopback).
+- **Local development:** Python 3.12+, [uv](https://docs.astral.sh/uv/), Node.js 22+ with npm, and PostgreSQL 17 (or the PostgreSQL service from Compose).
+- **Local AI (optional):** A Chromium-based browser or another browser with WebGPU, Web Workers, Web Locks, and a secure context (HTTPS). FP16 models additionally require the `shader-f16` WebGPU feature. No WebLLM model is downloaded at application startup; models are downloaded only when selected by the user.
 
-The [WebLLM](https://webllm.mlc.ai/models/) catalog in Markletto contains 23 builds: Qwen 3.5, 3, 2.5 and 2, Ministral 3, DeepSeek R1 Distill, Phi 3.5 Mini, and Gemma 4 E2B. The two original Qwen2.5 FP32 builds remain available. **Recommended** models appear first; this does not change your selection.
-
-The embedded catalog shows the initial download size in decimal MB or GB, tags, and marks a model **Downloaded** only when its required files are cached. Next to **Choose a model**, **Free space** is calculated from `navigator.storage.estimate()` (quota minus usage, not RAM or GPU memory) and shows **Unknown** when unavailable. Downloaded models can be removed with the visible trash button (`Delete model`) after a compact confirmation; model rows keep a fixed height and hide secondary tags instead of wrapping on narrow screens. If another cached model shares the same WASM library, that shared file is preserved. Removing the active model unloads it first. Interrupted downloads can be cleaned up from the catalog, and if storage fills up the panel reports the error while keeping the catalog and deletion available for retrying. A warning appears before installation when the known download size exceeds free storage. Deleting a model affects only that model's WebLLM cache entries; other models, AI history, drafts, theme settings and cookies are untouched. Local AI requires WebGPU, a compatible GPU, available browser storage, and a secure context. FP16 builds require the WebGPU `shader-f16` feature. Catalog entries include license and model-card metadata; check the linked model card for license terms. Set `AI_ENABLED=false` to hide the AI editing controls and disable the AI worker; the top AI button remains visible as a disabled gray icon.
-
-The unified Ask AI panel opens from the top AI button, **Edit with AI** in the floating toolbar, or **Generate with AI** in the **+** menu. When the model is ready, **Change** reopens the embedded catalog to switch models without losing the selected context, draft, or insertion anchor. Select text and choose **Edit with AI**, or choose **Generate with AI** in the **+** menu to insert new Markdown blocks after that block. Enter an instruction and press **Enter** or **Send**. **Shift+Enter** adds a new line; while generating, the field stays editable for the next draft and the square **Stop** button interrupts the current request without unloading the model. The close button or **Escape** closes the panel without applying a pending answer. On narrow and landscape phone screens the panel is a modal bottom sheet with a full-screen backdrop, safe-area padding, and internal scrolling for history and the model list. Conversation history stays only in this browser, scoped to the current article or draft, and **Clear** removes it; it is never shown on public article pages or sent to the backend. An unsaved new article keeps its conversation in memory for that tab only, and publishing moves it to the new article scope. Saved history keeps the latest 40 messages. The token counter adjusts to the model and selection, leaving room for a response. Each operation is independent: only the instruction, conversations within budget, and, for editing, the selected Markdown are passed to the local model. AI changes can be undone or redone and become public only when you choose **Publish**.
+No AI agents or pre-downloaded WebLLM models are required to run Markletto.
 
 ## Quick start with Docker Compose
 
-Install Docker with Compose v2 and use a browser with Web Locks support. The local stack exposes HTTPS on loopback only; publishing requires a certificate trusted by your browser, not a bypass of a certificate warning.
+The Compose stack exposes HTTPS on loopback only (`127.0.0.1`) and runs Alembic migrations before starting Uvicorn.
 
-1. Copy `.env.example` to `.env`. Replace both `replace_me` placeholders with the same random hex password; `openssl rand -hex 24` can generate one. Do not commit `.env`.
-2. Put a trusted local certificate for `localhost` and its private key in `certs/cert.pem` and `certs/key.pem`. For example, with [mkcert](https://github.com/FiloSottile/mkcert), install its local CA on your development machine, then generate the files:
+1. Copy `.env.example` to `.env` and replace both `replace_me` placeholders with the same random hex password. For example, generate one with `openssl rand -hex 24` (or `python -c "import secrets; print(secrets.token_hex(24))"`). Do not commit `.env`.
+2. Create a trusted local certificate for `localhost` and place the files at `certs/cert.pem` and `certs/key.pem`. With [mkcert](https://github.com/FiloSottile/mkcert):
 
    ```sh
    mkdir -p certs
@@ -39,68 +43,149 @@ Install Docker with Compose v2 and use a browser with Web Locks support. The loc
    mkcert -cert-file certs/cert.pem -key-file certs/key.pem localhost
    ```
 
-   On native Linux with bind mounts, the key must be readable by the app's UID/GID `10001:10001`. For example, give that group read access with `sudo chgrp 10001 certs/key.pem` and `chmod 640 certs/key.pem`. Do not make the key world-readable. Never copy or publish the local CA private key.
-3. Run `docker compose up --build -d --wait` (or `python scripts/local_env.py run`, which also verifies source hashes and served assets). The app applies Alembic migrations before starting; its container healthcheck calls `/health`, which checks the database connection. Open <https://localhost:8000/>. Your browser must trust the local certificate; the helper script's TLS bypass only checks service readiness, not browser trust.
+   On native Linux with bind mounts, make sure the app's UID/GID `10001:10001` can read the key (for example `sudo chgrp 10001 certs/key.pem && chmod 640 certs/key.pem`). Never make the private key world-readable or publish it.
+3. Start the stack:
 
-| Variable | Purpose |
-| --- | --- |
-| `MARKLETTO_POSTGRES_DB`, `MARKLETTO_POSTGRES_USER`, `MARKLETTO_POSTGRES_PASSWORD` | Initialize a **new** PostgreSQL volume. Keep the database, user, and password in the app DSN in sync. Changing these variables does not change credentials on an existing volume. |
-| `MARKLETTO_DATABASE_URL` | SQLAlchemy DSN using `postgresql+psycopg`, with `db:5432` inside Compose. URL-encode special characters in DSN credentials if using a non-hex password. |
-| `MARKLETTO_POSTGRES_PORT` | Loopback database port for host-side tools; defaults to `55440`. It does not change the in-network DSN. |
-| `MARKLETTO_PUBLIC_ORIGIN` | Exact public HTTPS origin, with no path. Used for browser writes, permanent links, and cards. Change it with the hostname or external port. |
-| `MARKLETTO_HTTPS_PORT`, `MARKLETTO_TLS_DIR` | Loopback HTTPS port (default `8000`) and local directory containing `cert.pem` and `key.pem` (default `./certs`). |
-| `MARKLETTO_MEDIA_DIR` | Local upload directory for runs outside Compose. Compose uses its `media` volume at `/data/media`. |
-| `TITLE_MAX_LENGTH`, `AUTHOR_NAME_MAX_LENGTH` | Maximum title and author name lengths, default `100` and `50`; applied to both the editor fields and server validation. Existing saved articles are not truncated. |
-| `MAX_JSON_BODY_BYTES` | Maximum JSON request body accepted before parsing, default `4194304` (4 MiB). Oversized requests receive `413`. |
-| `MAX_IMAGE_UPLOAD_BYTES`, `MAX_MEDIA_STORAGE_BYTES` | Maximum incoming image size and total size of files in the local media directory, default `5242880` (5 MiB) and `536870912` (512 MiB). |
-| `MEDIA_ORPHAN_MIN_AGE_HOURS` | Minimum age of unused uploads considered by the cleanup command, default `24`. |
+   ```sh
+   docker compose up --build -d --wait
+   ```
 
-### Media cleanup
+   Alternatively, run `python scripts/local_env.py run` (on Windows `.venv/Scripts/python.exe scripts/local_env.py run`) to build, wait for `/health`, verify source hashes, and check that served frontend assets match the container.
+4. Open <https://localhost:8000/> in a browser that trusts the local certificate. The container healthcheck calls `https://127.0.0.1:8000/health`, which checks PostgreSQL connectivity.
 
-Uploaded images are not deleted automatically. To remove old uploads that are no longer referenced by any published article or saved draft (blacklist-free, with a grace period), run the cleanup command with the same `MARKLETTO_MEDIA_DIR`, database and origin configuration as the app:
+PostgreSQL and uploaded media are initialized from scratch on first start. The Compose project uses two named volumes:
+
+- `pgdata` for PostgreSQL data;
+- `media` for uploaded images, mounted at `/data/media`.
+
+The `.env.example` PostgreSQL values initialize a **new** volume only; changing them later does not change credentials on an existing volume. Markletto does not require S3-compatible storage or credentials: images are stored in the local `media` volume (or `MARKLETTO_MEDIA_DIR` for non-Compose runs). Back up both volumes together.
+
+If a local port is already in use, set `MARKLETTO_HTTPS_PORT` and `MARKLETTO_POSTGRES_PORT` in `.env`. Keep `MARKLETTO_PUBLIC_ORIGIN` in sync with the browser URL when changing the hostname or external port.
+
+## Local development
+
+1. Install Python and Node dependencies:
+
+   ```sh
+   uv sync --locked
+   npm ci
+   ```
+
+2. Build frontend assets. The generated files are committed for Docker/server runtime, but rebuild them after changing `app/editor/` or styles:
+
+   ```sh
+   npm run build:editor
+   npm run build:css
+   ```
+
+3. Start PostgreSQL. The simplest option is to reuse the Compose database container:
+
+   ```sh
+   docker compose up -d db
+   ```
+
+   Use a separate database when running tests. For host-side development, point `MARKLETTO_DATABASE_URL` at the published loopback port, for example `postgresql+psycopg://markletto:<password>@127.0.0.1:55440/markletto`, and set `MARKLETTO_MEDIA_DIR=var/media`. Environment variables override values from `.env`.
+
+4. Apply migrations and start the HTTPS development server:
+
+   ```sh
+   uv run --locked alembic upgrade head
+   uv run --locked uvicorn app.main:create_app --factory \
+     --host 127.0.0.1 --port 8000 --no-proxy-headers \
+     --ssl-certfile certs/cert.pem --ssl-keyfile certs/key.pem
+   ```
+
+   Open <https://localhost:8000/>. HTTPS is required for browser author cookies and image uploads. A plain HTTP server may serve read-only pages, but write actions will be rejected.
+
+5. Run the automated checks:
+
+   ```sh
+   npm test
+   uv run --locked pytest
+   ```
+
+   PostgreSQL integration tests are skipped unless `MARKLETTO_TEST_DATABASE_URL` is set to a separate database whose name ends with `_test`. The test suite never uses `MARKLETTO_DATABASE_URL` as a fallback.
+
+## Environment variables
+
+All settings are read from the environment or `.env`. The Compose service passes the settings below through to the application.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MARKLETTO_POSTGRES_DB` | `markletto` | Database created for a new Compose PostgreSQL volume. |
+| `MARKLETTO_POSTGRES_USER` | `markletto` | Database user created for a new Compose volume. |
+| `MARKLETTO_POSTGRES_PASSWORD` | required | Password for a new Compose volume; use the same password in the DSN. |
+| `MARKLETTO_POSTGRES_PORT` | `55440` | Loopback port exposed for host-side database tools. |
+| `MARKLETTO_DATABASE_URL` | required | SQLAlchemy DSN using `postgresql+psycopg://` and an explicit database name. Inside Compose use host `db:5432`. URL-encode special characters. |
+| `MARKLETTO_PUBLIC_ORIGIN` | `https://localhost:8000` | Exact public HTTPS origin (no path, query, credentials, or fragment) used for writes, permanent links, and metadata. |
+| `MARKLETTO_HTTPS_PORT` | `8000` | Loopback HTTPS port published by Compose. |
+| `MARKLETTO_TLS_DIR` | `./certs` | Host directory containing `cert.pem` and `key.pem` for Compose. |
+| `MARKLETTO_MEDIA_DIR` | `var/media` (Compose: `/data/media`) | Persistent directory for uploaded images outside the static directory. |
+| `AI_ENABLED` | `true` | Enables AI controls and the local AI worker. `false` hides/disables AI editing controls and returns 404 for the worker; the dock AI button remains visible and disabled. |
+| `DEFAULT_THEME` | `dark` | Default editor theme: `dark` or `light`. Public article pages default to dark and accept `?theme=light` independently. |
+| `THEME_SWITCHER_ENABLED` | `true` | Shows the editor theme switcher. When `false`, `DEFAULT_THEME` overrides saved editor preferences. |
+| `TITLE_MAX_LENGTH` | `100` | Maximum title length for editor and server validation (1–200). Existing longer articles are not truncated. |
+| `AUTHOR_NAME_MAX_LENGTH` | `50` | Maximum author name length for editor and server validation (1–120). |
+| `MAX_JSON_BODY_BYTES` | `4194304` | Maximum JSON request body accepted before parsing (4 MiB); larger bodies receive `413`. |
+| `MAX_IMAGE_UPLOAD_BYTES` | `5242880` | Maximum incoming image size (5 MiB). |
+| `MAX_MEDIA_STORAGE_BYTES` | `536870912` | Maximum total size of files in the media directory (512 MiB). |
+| `MEDIA_ORPHAN_MIN_AGE_HOURS` | `24` | Minimum age of unused uploads considered by `python -m app.media_cleanup`. |
+| `MARKLETTO_TEST_DATABASE_URL` | unset | Dedicated PostgreSQL test DSN; database name must end with `_test`. |
+
+### Application settings
+
+- **AI enabled:** `AI_ENABLED=false` hides AI editing controls, leaves the dock AI button visible but disabled, and disables the worker route (`404`). It does not require any model files.
+- **Theme:** `DEFAULT_THEME=dark|light` controls the initial editor theme; `THEME_SWITCHER_ENABLED=false` hides the editor switcher. Public article pages default to dark and accept `?theme=light` independently of editor preferences.
+- **Field limits:** title and author limits are passed to the editor and enforced by all write endpoints. Existing records longer than a newly lowered limit are not modified unless that field is edited.
+- **Request/media limits:** JSON body limits apply before FastAPI parses a request; image upload and storage limits are enforced by the media pipeline.
+
+## Local AI with WebLLM
+
+The **AI** button in the bottom dock opens the unified Ask AI panel. AI is optional: the editor, publishing, images, code blocks, themes, and public reading work without it. No model is downloaded on page load or startup.
+
+- When no model is ready, choose a model from the embedded catalog and click **Install** (or **Use model** if it is already cached). Model files come from pinned Hugging Face/GitHub URLs and are stored in the browser's Cache Storage by WebLLM.
+- The catalog contains pinned model builds (Qwen 3.5/3/2.5/2, Ministral 3, DeepSeek R1 Distill, Phi 3.5 Mini, Gemma 4 E2B; recommended models are listed first). Download sizes are shown in decimal MB/GB; `Downloaded` requires all required model files to be cached. `Free space` is based on `navigator.storage.estimate()` and is not GPU memory.
+- Models can be deleted from the catalog with the trash button and confirmation; shared WASM resources are preserved when another cached model uses them. Interrupted downloads can be removed and retried. A warning is shown before installation when known download size exceeds free storage.
+- The panel opens from the dock AI button, **Edit with AI** in the formatting toolbar, or **Generate with AI** in the **+** menu. **Change** switches models while preserving context, draft, and target. **Stop** interrupts generation without unloading the model.
+- Conversation history is kept only in the browser, scoped to the current article/draft, capped at 40 messages, and never sent to the Markletto backend or shown on public article pages. **Clear** removes only conversation history. The greeting shown for an empty conversation is not sent to the model.
+- Local inference runs in a dedicated Web Worker. Only the instruction, conversation messages within the model budget, and (for editing) the selected Markdown are sent to the local model. AI edits are undone/redone through the editor history and become public only after **Publish**.
+
+**Browser requirements for AI:** HTTPS/secure context, WebGPU with a compatible adapter, Web Workers, Web Locks, and sufficient browser storage for the chosen model. FP16 models require WebGPU `shader-f16`. A missing GPU or unsupported browser shows the existing error state; the rest of Markletto remains usable. `AI_ENABLED=false` disables AI without downloading or checking models.
+
+## Article ownership through cookie
+
+There are no accounts or login screens. The first publish creates an author identity and sets a `__Host-markletto-author` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, valid for 365 days). The same browser can edit the article at its public URL; other visitors see the published read-only page. The server validates the owner cookie and same-origin write headers for mutations.
+
+Clearing cookies, using another browser/device, or cookie expiry makes editing access unrecoverable; save the article URL and keep the browser profile/cookie if you need future edits. First-publication requests use a browser-generated idempotency key (`X-Markletto-Publish-Key`) so a lost response does not create a duplicate article; republishing uses `If-Match` and reports version conflicts instead of silently overwriting.
+
+## Data, backups, and media cleanup
+
+Uploaded images are not deleted automatically. Remove old uploads not referenced by any published article or saved draft with:
 
 ```sh
 python -m app.media_cleanup --dry-run
 python -m app.media_cleanup
 ```
 
-`--older-than-hours N` overrides `MEDIA_ORPHAN_MIN_AGE_HOURS`. Cleanup also removes old orphan PNG files that have no database row, and leaves referenced files, recent uploads and unknown files untouched. Back up PostgreSQL and the media volume before cleanup.
+`--older-than-hours N` overrides `MEDIA_ORPHAN_MIN_AGE_HOURS`. Back up PostgreSQL and the media volume together before cleanup. Files referenced by published articles or drafts, recent uploads, and unknown files are preserved.
 
-## Update and back up
+For a consistent backup, stop writes (`docker compose stop app`), dump PostgreSQL with `pg_dump`, copy `/data/media` from the app container, and keep `.env`/TLS material separate. On update, leave the existing `pgdata` and `media` volumes in place and run `docker compose up --build --wait` with the same Compose project name; do not use `docker compose down -v`.
 
-Stop writes and back up both PostgreSQL and uploads before updating. Run this block in a POSIX shell from the project directory (for example, in WSL with Docker integration on Windows). Each attempt gets its own private directory. Only a directory with a `COMPLETE` marker contains a finished pair.
+## Version and release
 
-```sh
-(
-  set -eu
-  umask 077
-  mkdir -p backups
-  backup_dir=$(mktemp -d backups/markletto-XXXXXXXX)
-  dump_path="/tmp/${backup_dir##*/}.dump"
-  docker compose stop app
-  trap 'docker compose exec -T db rm -f "$dump_path" >/dev/null 2>&1 || :' 0
-  docker compose exec -T db sh -ec 'umask 077; pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f "$1"' backup "$dump_path"
-  docker compose cp "db:$dump_path" "$backup_dir/markletto.dump"
-  docker compose cp app:/data/media "$backup_dir/"
-  touch "$backup_dir/COMPLETE"
-  printf 'Backup complete: %s\n' "$backup_dir"
-)
-```
-
-If a command fails, keep the previous complete backup. Inspect the error and retry; the app is not started automatically. Keep the backup files private and store them together outside Docker. Keep `.env` and TLS material in a separate secure location. Verify that the dump and media can be restored using a separate instance before relying on them.
-
-For a backup without an update, run `docker compose start app` after confirming `COMPLETE`. For an update, leave the app stopped, check out the desired source version and run `docker compose up --build -d --wait` using the **same Compose project name**. App startup applies pending migrations. Keep the existing `pgdata` and `media` volumes; do not use `docker compose down -v` to update. A PostgreSQL major-version upgrade is a separate operation.
+The current release is **v0.0.1**, the first public MVP pre-release. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## MVP limitations
 
-- There are no accounts, article dashboard, deletion, unpublishing, version history, or autosave. Keep the article URL and the original browser cookie to edit. Clearing the cookie, using another browser, or cookie expiry means editing access cannot be recovered.
-- Unsaved-change warnings may be suppressed by the browser. The app retries a first publication with the same browser-generated key, so a lost response normally recovers instead of duplicating the article; discarding the page loses that key.
-- External HTTPS images display in articles, but link cards use the first available public Markletto upload. Cards omit the image when there is no suitable upload; there is no generated cover. The loopback instance is not reachable by external social crawlers.
-- The built-in Compose environment binds to loopback and has no request rate limiter; before exposing it publicly, add request-rate limits at a reverse proxy in addition to `MAX_JSON_BODY_BYTES`.
-- Automated repository checks use Node tests (`npm test`) and pytest. Browser smoke scenarios require an external Playwright environment and are not part of `npm test`; mocked worker checks do not replace a real WebGPU verification.
+- No accounts, article dashboard, deletion, unpublishing, version history, collaboration, or autosave.
+- Editing access depends on the owner cookie as described above; there is no recovery flow.
+- Uploaded media uses local filesystem storage; S3-compatible storage, CDN, and image processing pipelines are not included.
+- The built-in Compose stack binds to loopback and has no application-level rate limiter. Put a rate-limiting reverse proxy in front before exposing it publicly, in addition to `MAX_JSON_BODY_BYTES` and media limits.
+- External HTTPS images display in articles, but social cards use the first available public Markletto upload. The loopback instance is not reachable by external social crawlers; cards omit the image when no suitable upload exists.
+- Browser smoke tests and real WebGPU model inference require an external browser/GPU environment; mocked worker tests do not replace real WebGPU verification.
 
 ## Credits and license
 
-Markletto is released under the MIT License; see [LICENSE](LICENSE).
+Markletto is released under the [MIT License](LICENSE), Copyright 2026 Artem Fatykhov.
 
-The interface follows the minimal editor design of [Telegraph](https://telegra.ph/) as a design reference; the Markletto implementation is independent. Bundled icons are from [Lucide](https://lucide.dev) (ISC), and the editor bundle includes its dependency notices in `app/static/editor/THIRD-PARTY.txt`.
+The interface follows the minimal editor design of [Telegraph](https://telegra.ph/) as a design reference; the Markletto implementation is independent. Bundled icons are based on [Lucide](https://lucide.dev) (ISC) and the bundled font is Noto Sans (SIL Open Font License); see `app/static/icons/markletto/LICENSE-LUCIDE.txt`, `app/static/fonts/noto-sans/OFL.txt`, and bundled dependency notices in `app/static/editor/THIRD-PARTY.txt`.

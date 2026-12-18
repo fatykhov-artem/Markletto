@@ -5,6 +5,21 @@ import {bytesLabel, freeSpaceValue, modelSpaceWarning, storageFreeBytes} from ".
 
 export const PANEL_HEIGHT_KEY = "markletto.ai.panel-height";
 export const PANEL_HEIGHT_RATIO = 0.8;
+export const EDITOR_RESERVE_GAP = 48;
+export const HISTORY_MIN_HEIGHT = 200;
+
+export function editorReserveHeight(panelHeight, metrics = {}) {
+    const height = Number.isFinite(panelHeight) && panelHeight > 0 ? panelHeight : 0;
+    if (height <= 0) return 0;
+    let bottomOffset = Number(metrics.bottomOffset);
+    if (!Number.isFinite(bottomOffset) || bottomOffset < 0) {
+        const dockHeight = Number.isFinite(metrics.dockHeight) && metrics.dockHeight > 0 ? metrics.dockHeight : 0;
+        const gap = Number.isFinite(metrics.dockGap) && metrics.dockGap > 0 ? metrics.dockGap : 0;
+        const bottom = Number.isFinite(metrics.dockBottom) && metrics.dockBottom > 0 ? metrics.dockBottom : 0;
+        bottomOffset = dockHeight + gap + bottom;
+    }
+    return Math.round(height + bottomOffset + EDITOR_RESERVE_GAP);
+}
 
 export function clampPanelHeight(value, viewportHeight, minimum = 0) {
     const height = Number(value);
@@ -69,7 +84,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     const sendIcon = panel.querySelector("#send-icon") || send?.querySelector("img");
     const sendIconSource = sendIcon?.getAttribute?.("src") || "";
     const stopIconSource = sendIcon?.dataset?.stopIcon ||
-        sendIconSource.replace(/send\.svg(?=$|[?#])/, "stop.svg");
+        sendIconSource.replace(/(?:send|arrow-up)\.svg(?=$|[?#])/, "stop.svg");
     const contextBox = panel.querySelector("#context");
     const contextText = panel.querySelector("#context-text");
     const clearButton = panel.querySelector("#clear");
@@ -85,8 +100,6 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     const generatingLabel = panel.querySelector("#generating-label");
     const removeContextButton = panel.querySelector("#remove-context");
     const resizeHandle = panel.querySelector("#resize-handle");
-    const hint = panel.querySelector("#hint");
-    const shortcut = panel.querySelector("#shortcut");
     const picker = panel.querySelector("#picker");
     const freeSpaceNode = panel.querySelector("#free-space");
     const spaceWarning = panel.querySelector("#space-warning");
@@ -100,6 +113,20 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     const cancelButton = panel.querySelector("#cancel-change");
     const backdrop = page.querySelector("#ai-backdrop");
     const formLayer = page.getElementById("draft-editor");
+    const titleNode = panel.querySelector("#panel-title");
+    const titleInput = page.getElementById("draft-title");
+    const intro = panel.querySelector("#intro");
+    const historyScroll = panel.querySelector("#history-scroll") ||
+        panel.querySelector(".ai-scroll");
+    const lifecycle = panel.querySelector("#lifecycle");
+    const loadingModel = panel.querySelector("#loading-model");
+    const loadingLabel = panel.querySelector("#loading-label");
+    const percent = panel.querySelector("#percent");
+    const errorBox = panel.querySelector("#error-box");
+    const errorTitle = panel.querySelector("#error-title");
+    const errorDescription = panel.querySelector("#error-description");
+    const chatFooter = panel.querySelector("#chat-footer");
+    const copyTemplate = page.getElementById("message-copy-button");
     let contextValue = "";
     let ready = false;
     let canSubmit = false;
@@ -123,7 +150,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     let changingModel = false;
     let downloadObserved = false;
     let entries = [];
-    const scroller = panel.querySelector(".ai-scroll");
+    const scroller = historyScroll;
     let resizeHeight = readStoredHeight();
     let drag = null;
     let layoutMinimum = 200;
@@ -151,35 +178,73 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
                 const number = parseFloat(value);
                 return Number.isFinite(number) ? number : 0;
             };
+            const verticalMargins = child => {
+                try {
+                    const map = child?.computedStyleMap?.();
+                    if (typeof map?.get === "function") {
+                        const read = name => {
+                            const value = map.get(name);
+                            if (!value || value.value === "auto") return 0;
+                            if (value.unit === "px" && Number.isFinite(value.value)) return value.value;
+                            return px(value.value ?? value);
+                        };
+                        return read("margin-top") + read("margin-bottom");
+                    }
+                } catch { /* Fall back to computed styles below. */ }
+                // The chat footer keeps itself at the bottom with margin-top: auto;
+                // that free-space margin is not part of the content minimum.
+                if (child === chatFooter) return 0;
+                const childStyle = win?.getComputedStyle?.(child);
+                return px(childStyle?.marginTop) + px(childStyle?.marginBottom);
+            };
             const children = [...(panel.children || [])];
             let pinned = 0;
             let flowCount = 0;
+            let historyVisible = false;
             for (const child of children) {
                 if (child === resizeHandle || child.hidden) continue;
                 const childStyle = win?.getComputedStyle?.(child);
                 if (childStyle?.display === "none") continue;
                 flowCount++;
-                if (child === scroller) continue;
+                const margins = verticalMargins(child);
+                if (child === scroller) {
+                    historyVisible = true;
+                    pinned += margins;
+                    continue;
+                }
                 const rect = child.getBoundingClientRect?.();
-                if (Number.isFinite(rect?.height) && rect.height > 0) pinned += rect.height;
+                if (Number.isFinite(rect?.height) && rect.height > 0) {
+                    pinned += rect.height + margins;
+                } else {
+                    pinned += margins;
+                }
             }
             const gap = px(computed.rowGap || computed.gap);
             const frame = px(computed.paddingTop) + px(computed.paddingBottom) +
                 px(computed.borderTopWidth) + px(computed.borderBottomWidth);
-            const chrome = pinned + frame + Math.max(0, flowCount - 1) * gap;
-            if (chrome > 0) layoutMinimum = Math.max(180, Math.ceil(chrome));
+            const cssHistoryMin = px(computed.getPropertyValue?.("--ai-history-min-height"));
+            const history = historyVisible ? (cssHistoryMin > 0 ? cssHistoryMin : HISTORY_MIN_HEIGHT) : 0;
+            const chrome = pinned + frame + Math.max(0, flowCount - 1) * gap + history;
+            if (chrome > 0) layoutMinimum = Math.max(1, Math.ceil(chrome));
             return layoutMinimum;
         }
         const rect = panel.getBoundingClientRect?.();
         const current = Number.isFinite(rect?.height) && rect.height > 0 ? rect.height : 0;
         if (current > 0) {
-            const scrollRect = scroller?.getBoundingClientRect?.();
+            const scrollVisible = !!scroller && !scroller.hidden;
+            const scrollRect = scrollVisible ? scroller.getBoundingClientRect?.() : null;
             const scrollPart = Number.isFinite(scrollRect?.height) && scrollRect.height > 0 ?
                 scrollRect.height : 0;
             const fixed = Math.max(0, current - scrollPart);
-            if (fixed > 0) layoutMinimum = Math.max(180, Math.ceil(fixed));
+            const needed = fixed + (scrollVisible ? HISTORY_MIN_HEIGHT : 0);
+            if (needed > 0) layoutMinimum = Math.max(1, Math.ceil(needed));
         }
         return layoutMinimum;
+    }
+
+    function renderHeight() {
+        const rect = panel.getBoundingClientRect?.();
+        return Number.isFinite(rect?.height) && rect.height > 0 ? rect.height : 0;
     }
 
     function boundedHeight(value, minimum = layoutMinimum) {
@@ -188,16 +253,137 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }
 
     function applyPanelHeight() {
-        if (!Number.isFinite(resizeHeight) || resizeHeight <= 0) return;
-        const minimum = drag ? drag.minimum :
-            (!panel.hidden && computeView().readyView ? measureMinimum() : layoutMinimum);
-        panel.style.setProperty("--ai-panel-height", `${Math.round(boundedHeight(resizeHeight, minimum))}px`);
+        const hasHeight = Number.isFinite(resizeHeight) && resizeHeight > 0;
+        panel.dataset.resized = String(hasHeight);
+        const chatActive = !panel.hidden && computeView().readyView;
+        if (!chatActive) {
+            if (hasHeight) {
+                panel.style.setProperty(
+                    "--ai-panel-height", `${Math.round(boundedHeight(resizeHeight, layoutMinimum))}px`);
+            } else {
+                panel.style.removeProperty?.("--ai-panel-height");
+            }
+            updateReserve();
+            return;
+        }
+        const minimum = drag ? drag.minimum : measureMinimum();
+        panel.style.setProperty("--ai-panel-min-height", `${Math.round(minimum)}px`);
+        if (hasHeight) {
+            panel.style.setProperty(
+                "--ai-panel-height", `${Math.round(boundedHeight(resizeHeight, minimum))}px`);
+        } else {
+            panel.style.removeProperty?.("--ai-panel-height");
+        }
+        updateReserve();
     }
 
     function persistPanelHeight() {
         if (!Number.isFinite(resizeHeight) || resizeHeight <= 0) return;
         try { win?.localStorage?.setItem?.(PANEL_HEIGHT_KEY, String(Math.round(resizeHeight))); }
         catch { /* Storage restrictions must not affect resizing. */ }
+    }
+
+    function dockMetrics() {
+        const dock = page.getElementById?.("bottom-navigation") || page.querySelector?.(".bottom-navigation");
+        if (!dock) return null;
+        const rect = dock.getBoundingClientRect?.();
+        let height = Number.isFinite(rect?.height) && rect.height > 0 ? rect.height : 0;
+        let gap = 12;
+        let bottom = 0;
+        try {
+            const style = win?.getComputedStyle?.(dock);
+            const px = value => {
+                const number = parseFloat(value);
+                return Number.isFinite(number) ? number : 0;
+            };
+            if (!height) {
+                height = px(style?.height) ||
+                    (Number.isFinite(dock.offsetHeight) ? dock.offsetHeight : 0) || 56;
+            }
+            const customGap = px(style?.getPropertyValue?.("--dock-gap"));
+            if (customGap > 0) gap = customGap;
+            const computedBottom = px(style?.bottom);
+            if (computedBottom > 0) bottom = computedBottom;
+            else if (Number.isFinite(rect?.bottom) && Number.isFinite(win?.innerHeight)) {
+                bottom = Math.max(0, win.innerHeight - rect.bottom);
+            }
+        } catch { /* Fall back to the reference dock metrics. */ }
+        return {dockHeight: height || 56, dockGap: gap, dockBottom: bottom};
+    }
+
+    function updateReserve() {
+        const root = page.documentElement;
+        if (!root?.style?.setProperty) return;
+        if (panel.hidden) { root.style.setProperty("--ai-panel-reserve", "0px"); return; }
+        const rect = panel.getBoundingClientRect?.();
+        const height = Number.isFinite(rect?.height) && rect.height > 0 ? rect.height :
+            (Number.isFinite(panel.offsetHeight) ? panel.offsetHeight : 0);
+        if (height > 0) {
+            const layoutHeight = Number.isFinite(win?.innerHeight) && win.innerHeight > 0 ?
+                win.innerHeight : viewportHeight();
+            const bottomOffset = Number.isFinite(rect?.bottom) && layoutHeight > 0 ?
+                Math.max(0, layoutHeight - rect.bottom) : null;
+            const metrics = bottomOffset === null ? (dockMetrics() || {}) : {bottomOffset};
+            const reserve = editorReserveHeight(height, metrics);
+            const value = `${reserve}px`;
+            if (root.style.getPropertyValue?.("--ai-panel-reserve") !== value) {
+                root.style.setProperty("--ai-panel-reserve", value);
+            }
+        }
+    }
+
+    function currentTitle() {
+        const value = titleInput?.value;
+        return typeof value === "string" ? value.trim() : "";
+    }
+
+    async function copyText(text) {
+        const navigator = win?.navigator;
+        if (navigator?.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(text);
+            return;
+        }
+        const temporary = page.createElement("textarea");
+        temporary.value = text;
+        temporary.style.position = "fixed";
+        temporary.style.opacity = "0";
+        page.body?.append?.(temporary);
+        temporary.select?.();
+        temporary.setSelectionRange?.(0, text.length);
+        const copied = page.execCommand?.("copy");
+        temporary.remove?.();
+        if (!copied) throw new Error("copy failed");
+    }
+
+    function createCopyButton(entry) {
+        const template = copyTemplate?.content?.firstElementChild;
+        let button = template?.cloneNode?.(true);
+        if (!button) {
+            button = page.createElement("button");
+            button.type = "button";
+            button.className = "icon-button message-copy";
+            button.title = "Copy";
+            button.setAttribute("aria-label", "Copy response");
+            button.textContent = "Copy";
+        }
+        let timer;
+        button.addEventListener?.("click", async () => {
+            try {
+                await copyText(entry.text);
+                const use = button.querySelector?.("use");
+                const label = button.querySelector?.(".copy-label");
+                if (use) use.setAttribute("href", "#ai-i-check");
+                if (label) label.hidden = false;
+                else if (!use) button.textContent = "Copied";
+                win?.clearTimeout?.(timer);
+                timer = win?.setTimeout?.(() => {
+                    if (use) use.setAttribute("href", "#ai-i-copy");
+                    if (label) label.hidden = true;
+                    else if (!use) button.textContent = "Copy";
+                }, 1200);
+            } catch { /* Clipboard restrictions must not affect the conversation. */ }
+        });
+        return button;
     }
 
     function finishDrag(event) {
@@ -229,13 +415,15 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         for (const entry of entries) {
             const row = page.createElement("div");
             row.className = `ai-message ${entry.role}`;
-            const label = span("message-label", entry.role === "user" ? "You" : "AI");
             const body = page.createElement("p");
             body.className = "message-text";
             body.textContent = entry.text;
-            row.append(label, body);
-            if (entry.role === "assistant" && entry.inserted === true) {
-                row.append(span("message-status", "Inserted into article"));
+            row.append(body);
+            if (entry.role === "assistant") {
+                const actions = page.createElement("div");
+                actions.className = "message-actions";
+                actions.append(createCopyButton(entry));
+                row.append(actions);
             }
             history.append(row);
         }
@@ -247,7 +435,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (cloned) return cloned;
         const button = page.createElement("button");
         button.type = "button";
-        button.className = "ai-icon ai-model-trash";
+        button.className = "icon-button ai-model-trash";
         button.setAttribute("title", "Delete model");
         button.setAttribute("aria-label", "Delete model");
         return button;
@@ -264,15 +452,15 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         radio.name = "ai-panel-model";
         radio.value = model.id;
         radio.id = `ai-panel-model-${index}`;
-        const info = span("ai-option-info", "");
-        const name = span("ai-option-name", model.name);
+        const info = span("ai-model-info", "");
+        const name = span("ai-model-name", model.name);
         name.title = model.name;
-        const meta = span("ai-option-meta", "");
-        const downloaded = span("ai-option-tag downloaded", "Downloaded");
+        const meta = span("ai-model-meta", "");
+        const downloaded = span("model-tag downloaded", "Downloaded");
         downloaded.hidden = true;
-        const size = span("ai-option-size", bytesLabel(model.bytes));
+        const size = span("ai-model-size", bytesLabel(model.bytes));
         const tags = modelTags(model).map(tag => {
-            const node = span(`ai-option-tag ${tag.tone}`, tag.label);
+            const node = span(`model-tag ${tag.tone}`, tag.label);
             node.setAttribute("data-optional-tag", "");
             return node;
         });
@@ -378,6 +566,10 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         const modal = isSheet() && !panel.hidden;
         panel.setAttribute("role", "dialog");
         panel.setAttribute("aria-modal", String(modal));
+        const aiToggle = page.getElementById?.("editor-ai");
+        if (aiToggle && typeof aiToggle.setAttribute === "function") {
+            aiToggle.setAttribute("aria-expanded", String(!panel.hidden));
+        }
         if (backdrop) backdrop.hidden = !modal;
         if (formLayer && formLayer.inert !== modal) formLayer.inert = modal;
     }
@@ -516,43 +708,69 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     function syncView() {
         const {info, readyView, state} = computeView();
         const active = modelState?.active || null;
+        const chatActive = readyView;
+        const hasEntries = entries.length > 0;
+        const showContext = !!contextValue && readyView;
+        const storageFull = state === "error" && /storage is full|quota/i.test(info.notice || "");
+        const chatTitle = chatActive && (contextValue || hasEntries) ? currentTitle() : "";
+        if (titleNode) {
+            setText(titleNode, chatTitle);
+            titleNode.hidden = !chatTitle;
+        }
+        if (intro) intro.hidden = !chatActive || hasEntries || running;
+        if (scroller) scroller.hidden = !chatActive || !hasEntries;
+        if (history) history.hidden = !chatActive;
+        if (chatFooter) chatFooter.hidden = !chatActive;
+        panel.dataset.chat = String(chatActive);
+        panel.dataset.hasHistory = String(chatActive && hasEntries);
         if (modelName && info.name !== null) setText(modelName, info.name);
         if (modelLabel) {
-            modelLabel.hidden = state === "no-model";
-            modelLabel.dataset.status = readyView ? "ready" : state;
+            modelLabel.hidden = !chatActive;
+            modelLabel.dataset.status = chatActive ? "ready" : state;
         }
         if (modelStatus) {
-            const text = state === "no-model" || readyView || state === "change-model" ?
-                "" : info.statusText;
+            const text = chatActive ? "" : info.statusText;
             setText(modelStatus, text);
             modelStatus.hidden = !text;
         }
-        if (changeModel) changeModel.hidden = !readyView || running;
+        if (changeModel) {
+            changeModel.hidden = !chatActive;
+            changeModel.disabled = running || !!service?.busy;
+        }
         if (clearButton) {
-            clearButton.hidden = !readyView;
-            clearButton.disabled = running || (!contextValue && !entries.length);
+            clearButton.hidden = !chatActive || !hasEntries;
+            clearButton.disabled = running || !hasEntries;
         }
         if (removeContextButton) removeContextButton.disabled = running;
-        const showContext = !!contextValue && readyView;
         if (contextBox) contextBox.hidden = !showContext;
         if (contextText) setText(contextText, contextValue);
-        if (history) history.hidden = !readyView;
 
-        let noticeVisible = false, noticeValue = "", noticeError = false, progressValue = null;
-        if (state === "loading" || state === "installing") {
-            noticeVisible = true;
-            noticeValue = info.notice;
-            progressValue = info.progress;
-        } else if (state === "error") {
-            noticeVisible = true;
-            noticeValue = info.notice;
-            noticeError = true;
-        } else if (readyView) {
-            if (statusMessage && (!running || statusError)) {
-                noticeVisible = true;
-                noticeValue = statusMessage;
-                noticeError = statusError;
+        const lifecycleVisible = state === "loading" || state === "installing";
+        if (lifecycle) lifecycle.hidden = !lifecycleVisible;
+        if (lifecycleVisible) {
+            setText(loadingModel, info.name || "");
+            setText(loadingLabel, state === "loading" ? "Downloading model…" : "Installing model…");
+            const pct = Math.max(0, Math.min(100, Math.round(info.progress ?? 0)));
+            if (percent) setText(percent, `${pct}%`);
+        }
+        if (errorBox) {
+            errorBox.hidden = state !== "error";
+            if (state === "error") {
+                setText(errorTitle, storageFull ? "Browser storage is full" : "Couldn't load this model");
+                let description = info.notice || "";
+                if (storageFull) {
+                    description = description.replace(/^Browser storage is full\.?\s*/i, "").trim();
+                    if (!description) description = "Delete a downloaded model or choose a smaller one.";
+                } else if (!description) description = "Choose another model or try again.";
+                setText(errorDescription, description);
             }
+        }
+
+        let noticeVisible = false, noticeValue = "", noticeError = false;
+        if (readyView && statusMessage && (!running || statusError)) {
+            noticeVisible = true;
+            noticeValue = statusMessage;
+            noticeError = statusError;
         }
         if (notice) {
             notice.hidden = !noticeVisible;
@@ -560,13 +778,14 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         }
         if (noticeText) setText(noticeText, noticeValue);
         if (progress) {
+            const progressValue = lifecycleVisible ? info.progress : null;
             progress.hidden = progressValue === null;
             if (progressValue === null) {
                 progress.removeAttribute("aria-valuenow");
             } else {
-                const percent = Math.max(0, Math.min(100, Math.round(progressValue)));
-                progress.setAttribute("aria-valuenow", String(percent));
-                progress.style.setProperty("--progress", `${percent}%`);
+                const pct = Math.max(0, Math.min(100, Math.round(progressValue)));
+                progress.setAttribute("aria-valuenow", String(pct));
+                progress.style.setProperty("--progress", `${pct}%`);
             }
         }
         if (generatingLabel) generatingLabel.hidden = !running;
@@ -639,29 +858,24 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (field) {
             field.disabled = !composerVisible;
             field.readOnly = false;
-            const placeholder = contextValue ? "How should I change this text?" : "What would you like to write?";
+            const placeholder = contextValue ? "How should I change this text?" : "Ask AI anything...";
             if (field.placeholder !== placeholder) field.placeholder = placeholder;
         }
         updateSend(composerVisible);
-        if (hint) {
-            setText(hint, budget ? `${budget.used} / ${budget.limit} tokens` :
-                readyView ? "Runs locally in your browser" : "Requires a ready local model");
-            hint.dataset.tone = budget
-                ? (budget.issue ? "over" : budget.used >= 0.9 * budget.limit ? "near" : "") : "";
-        }
-        if (shortcut) setText(shortcut, running ? "" : readyView ? "Enter to send" : "");
 
+        const visualState = storageFull ? "storage-full" : state;
         const previousState = panel.dataset.state;
-        if (previousState !== state) {
+        if (previousState !== visualState) {
             if (previousState && !panel.hidden && typeof panel.classList?.add === "function") {
                 panel.classList.remove("ai-state-enter");
                 void panel.offsetWidth;
                 panel.classList.add("ai-state-enter");
             }
-            panel.dataset.state = state;
+            panel.dataset.state = visualState;
         }
-        applyPanelHeight();
         if (composerVisible && field) resize();
+        applyPanelHeight();
+        updateReserve();
         ensureModalFocus();
     }
 
@@ -688,6 +902,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         syncView();
         scrollToLatest();
         resize();
+        applyPanelHeight();
         updateCacheAndSync();
         if (computeView().readyView) field?.focus?.({preventScroll: true});
         else closeButton?.focus?.({preventScroll: true});
@@ -698,6 +913,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         closeDeleteDialog();
         panel.hidden = true;
         syncModalState();
+        updateReserve();
     }
 
     function focus() {
@@ -764,6 +980,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     });
     field?.addEventListener("input", () => {
         resize();
+        applyPanelHeight();
         onInput?.(field.value);
         updateSend();
     });
@@ -771,6 +988,9 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         if (!running && send && !send.disabled) form?.requestSubmit?.();
+    });
+    titleInput?.addEventListener?.("input", () => {
+        if (!panel.hidden) syncView();
     });
     send?.addEventListener("click", () => {
         if (running) onStop?.();
@@ -821,7 +1041,6 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         void confirmDelete();
     });
     closeButton?.addEventListener("click", () => onClose?.(true));
-    backdrop?.addEventListener("click", () => onClose?.(true));
     const stopBackdropScroll = event => event.preventDefault();
     backdrop?.addEventListener("wheel", stopBackdropScroll, {passive: false});
     backdrop?.addEventListener("touchmove", stopBackdropScroll, {passive: false});
@@ -831,7 +1050,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         const rect = panel.getBoundingClientRect?.();
         const current = Number.isFinite(rect?.height) && rect.height > 0 ? rect.height :
             (resizeHeight || 320);
-        const minimum = Math.min(current, measureMinimum());
+        const minimum = measureMinimum();
         drag = {pointerId: event.pointerId, startY: event.clientY, startHeight: current, minimum};
         panel.classList.add("is-resizing");
         try { resizeHandle.setPointerCapture?.(event.pointerId); } catch { /* Capture is optional. */ }
@@ -853,21 +1072,30 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         if (panel.hidden || !computeView().readyView) return;
         event.preventDefault?.();
-        const current = resizeHeight || panel.getBoundingClientRect?.().height || 320;
+        const rendered = renderHeight();
+        const stored = Number.isFinite(resizeHeight) && resizeHeight > 0 ? resizeHeight : 0;
+        const current = rendered || stored || 320;
         const step = event.shiftKey ? 64 : 16;
         const minimum = measureMinimum();
-        resizeHeight = Math.round(boundedHeight(current + (event.key === "ArrowUp" ? step : -step), minimum));
+        const applied = stored ? Math.round(boundedHeight(stored, minimum)) : Math.round(rendered);
+        const next = Math.round(boundedHeight(current + (event.key === "ArrowUp" ? step : -step), minimum));
+        if (rendered > 0 && stored > 0 && next === applied && next === Math.round(rendered)) {
+            // The viewport already limits the panel to this height. Keep the
+            // remembered user height instead of overwriting it with a no-op.
+            return;
+        }
+        resizeHeight = next;
         applyPanelHeight();
         persistPanelHeight();
     });
     panel.addEventListener("animationend", event => {
         if (!event?.animationName || event.animationName === "ai-state-settle") {
             panel.classList.remove("ai-state-enter");
+            if (!panel.hidden) updateReserve();
         }
     });
     clearButton?.addEventListener("click", () => {
         if (running) return;
-        contextValue = "";
         entries = [];
         renderHistory();
         onClear?.();
@@ -889,16 +1117,24 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         event.stopImmediatePropagation?.();
         cancelDelete();
     }, true);
-    page.addEventListener("keydown", event => {
-        if (event.key !== "Escape" || panel.hidden || event.defaultPrevented ||
-            page.querySelector("dialog[open]")) return;
-        event.preventDefault();
-        onClose?.(true);
-    }, true);
+    let reserveFrame = null;
+    function scheduleReserveUpdate() {
+        if (typeof win?.requestAnimationFrame === "function") {
+            if (reserveFrame !== null) win.cancelAnimationFrame?.(reserveFrame);
+            reserveFrame = win.requestAnimationFrame(() => {
+                reserveFrame = null;
+                if (!panel.hidden) updateReserve();
+            });
+        } else {
+            updateReserve();
+        }
+    }
     const syncResponsive = () => {
         syncModalState();
         applyPanelHeight();
         fitModelTags();
+        updateReserve();
+        scheduleReserveUpdate();
     };
     win?.addEventListener?.("resize", syncResponsive);
     win?.addEventListener?.("orientationchange", syncResponsive);
@@ -906,6 +1142,11 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     try { win?.matchMedia?.(SHEET_QUERY).addEventListener?.("change", syncResponsive); } catch { /* Older browsers. */ }
     try {
         if (win?.ResizeObserver && modelList) new win.ResizeObserver(fitModelTags).observe(modelList);
+    } catch { /* Older browsers. */ }
+    try {
+        if (win?.ResizeObserver && typeof win.ResizeObserver === "function") {
+            new win.ResizeObserver(() => { if (!panel.hidden) updateReserve(); }).observe(panel);
+        }
     } catch { /* Older browsers. */ }
     try { page.fonts?.ready?.then?.(fitModelTags); } catch { /* Font loading is best effort. */ }
 

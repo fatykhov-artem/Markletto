@@ -2,14 +2,15 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 async function setup(source) {
-    const [{parseMarkdown, serializeMarkdown}, {createEditorState}, commands, format, images, selection, history] =
-        await Promise.all([
-            import("../../app/editor/markdown.mjs"), import("../../app/editor/behavior.mjs"),
-            import("../../app/editor/blocks.mjs"), import("../../app/editor/format.mjs"),
-            import("../../app/editor/images.mjs"), import("prosemirror-state"), import("prosemirror-history"),
-        ]);
+    const [{parseMarkdown, serializeMarkdown}, {createEditorState}, {applyHistoryTransaction}, commands, format, images,
+        selection, history] = await Promise.all([
+        import("../../app/editor/markdown.mjs"), import("../../app/editor/behavior.mjs"),
+        import("../../app/editor/undo-history.mjs"), import("../../app/editor/blocks.mjs"),
+        import("../../app/editor/format.mjs"), import("../../app/editor/images.mjs"),
+        import("prosemirror-state"), import("prosemirror-history"),
+    ]);
     let state = createEditorState(parseMarkdown(source));
-    const view = {get state() { return state; }, dispatch(tr) { state = state.apply(tr); }};
+    const view = {get state() { return state; }, dispatch(tr) { state = applyHistoryTransaction(state, tr); }};
     return {view, parseMarkdown, serializeMarkdown, commands, format, images, ...selection, ...history};
 }
 
@@ -22,7 +23,11 @@ test("formats a selection across blocks and restores the original text and selec
     commands.dispatchBlockChange(view, format.applyFormat(view.state, "strong"));
     assert.equal(format.activeFormat(view.state, "strong"), true);
     assert.ok(view.state.selection.eq(TextSelection.create(view.state.doc, range.from, range.to)));
-    assert.deepEqual(parseMarkdown(serializeMarkdown(view.state.doc)).toJSON(), view.state.doc.toJSON());
+    const last = view.state.doc.lastChild;
+    const content = last.type.name === "paragraph" && !last.childCount
+        ? view.state.doc.copy(view.state.doc.content.cut(0, view.state.doc.content.size - last.nodeSize))
+        : view.state.doc;
+    assert.deepEqual(parseMarkdown(serializeMarkdown(view.state.doc)).toJSON(), content.toJSON());
     undo(view.state, view.dispatch);
     assert.equal(serializeMarkdown(view.state.doc), "First text\n\nSecond text");
     redo(view.state, view.dispatch);

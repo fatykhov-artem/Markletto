@@ -77,11 +77,16 @@ export function mountMobileViewport(page) {
     }
 
     function syncOverlays() {
-        const host = page.querySelector(".editor-top-controls");
+        const host = page.getElementById("bottom-navigation") || page.querySelector(".bottom-navigation");
         if (!host) return;
         const barRect = host.getBoundingClientRect();
         let top = barRect.top;
-        for (const element of host.querySelectorAll(".editor-publish-status")) {
+        const statusNodes = [page.getElementById("editor-status")];
+        if (typeof page.querySelectorAll === "function") {
+            statusNodes.push(...page.querySelectorAll(".editor-publish-status"));
+        }
+        for (const element of statusNodes) {
+            if (!element) continue;
             const rect = visibleRect(element);
             if (rect && rect.top < top) top = rect.top;
         }
@@ -116,14 +121,19 @@ export function mountMobileViewport(page) {
     win.addEventListener("orientationchange", schedule);
     viewport?.addEventListener("resize", schedule);
     viewport?.addEventListener("scroll", schedule);
-    const controls = page.querySelector(".editor-top-controls");
-    if (controls && win.MutationObserver) {
-        new win.MutationObserver(syncOverlays).observe(controls, {
-            subtree: true, childList: true, characterData: true,
-            attributes: true, attributeFilter: ["hidden", "class", "style"],
-        });
+    const overlayNodes = [
+        page.getElementById("bottom-navigation") || page.querySelector(".bottom-navigation"),
+        page.getElementById("editor-status"),
+    ].filter(Boolean);
+    for (const node of overlayNodes) {
+        if (win.MutationObserver) {
+            new win.MutationObserver(syncOverlays).observe(node, {
+                subtree: true, childList: true, characterData: true,
+                attributes: true, attributeFilter: ["hidden", "class", "style"],
+            });
+        }
+        if (win.ResizeObserver) new win.ResizeObserver(syncOverlays).observe(node);
     }
-    if (controls && win.ResizeObserver) new win.ResizeObserver(syncOverlays).observe(controls);
 
     return {
         get metrics() { return current; },
@@ -146,7 +156,7 @@ export function keepCaretVisible(page, view) {
     const metrics = viewportMetrics(win.innerHeight, win.visualViewport);
     let bottomLimit = metrics.top + metrics.height;
     const overlays = [
-        page.querySelector(".editor-top-controls"),
+        page.getElementById("bottom-navigation") || page.querySelector(".bottom-navigation"),
         page.getElementById("editor-format-toolbar"),
         page.getElementById("editor-status"),
     ];

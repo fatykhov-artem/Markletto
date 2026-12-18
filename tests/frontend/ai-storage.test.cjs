@@ -88,24 +88,24 @@ test("AI storage UI icons, controls and CSS match the current panel design", () 
     const root = join(__dirname, "../..");
     const template = readFileSync(join(root, "app/templates/index.html"), "utf8");
     const css = readFileSync(join(root, "app/static/css/design-system.css"), "utf8");
-    for (const part of ['class="ai-picker-heading"', 'id="free-space"',
+    for (const part of ['class="picker-heading ai-picker-heading"', 'id="free-space"',
         'Free space: <strong id="free-space">Unknown</strong>',
         'id="space-warning"', 'id="picker-error"',
-        'id="model-delete-button"', 'class="ai-icon ai-model-trash"', 'title="Delete model"',
-        'class="ai-trash-glyph"', 'id="delete-confirm"', 'class="ai-delete-dialog"',
-        'id="delete-title"', 'id="delete-description"', 'class="ai-install ai-delete-confirm"',
+        'id="model-delete-button"', 'class="icon-button ai-model-trash"', 'title="Delete model"',
+        'class="ai-trash-glyph"', 'id="delete-confirm"', 'class="delete-dialog ai-delete-dialog"',
+        'id="delete-title"', 'id="delete-description"', 'class="control danger ai-install ai-delete-confirm"',
         'id="picker-title">Choose a model']) {
         assert.ok(template.includes(part), part);
     }
     assert.match(template, /<svg class="ai-trash-glyph"[^>]*viewBox="0 0 24 24"/);
     assert.ok(template.includes("M3 6h18") && template.includes("M10 11v6m4-6v6"));
     assert.match(css, /\.ai-picker-heading \{[^}]*justify-content: space-between/s);
-    assert.match(css, /\.ai-free-space strong \{ color: var\(--text\)/);
-    assert.match(css, /\.ai-model-row \{[^}]*grid-template-columns: minmax\(0, 1fr\) 34px;[^}]*height: 73px;/s);
-    assert.match(css, /\.ai-option-meta \{[^}]*flex-wrap: nowrap;[^}]*height: 23px;/s);
-    assert.match(css, /\.ai-model-trash \{[^}]*width: 34px; height: 34px;/s);
-    assert.match(css, /\.ai-model-trash:hover \{ color: var\(--error\); border-color: var\(--error\)/);
-    assert.match(css, /\.ai-model-trash \.ai-trash-glyph \{[^}]*width: 20px; height: 20px;/s);
-    assert.match(css, /\.ai-delete-dialog \{[^}]*width: min\(380px, calc\(100% - 32px\)\)/s);
-    assert.match(css, /@media[^{]*\{[\s\S]*\.ai-model-trash \{ width: 38px; height: 38px; min-height: 38px; \}/);
+    assert.match(css, /\.ai-free-space strong \{ font-weight: 600; color: var\(--ai-text\)/);
+    assert.match(css, /\.ai-model-row \{[^}]*grid-template-columns: minmax\(0, 1fr\) 32px;[^}]*height: 70px;/s);
+    assert.match(css, /\.ai-model-meta \{[^}]*flex-wrap: nowrap;[^}]*height: 21px;/s);
+    assert.match(css, /\.ai-model-trash \{[^}]*width: 32px; height: 32px;/s);
+    assert.match(css, /\.ai-model-trash:hover:not\(:disabled\) \{ color: var\(--ai-red\); border-color: var\(--ai-red\)/);
+    assert.match(css, /\.ai-model-trash \.ai-trash-glyph \{[^}]*width: 17px; height: 17px;/s);
+    assert.match(css, /\.ai-delete-dialog \{[^}]*width: min\(382px, calc\(100% - 32px\)\)/s);
+    assert.match(css, /@media[^{]*\{[\s\S]*\.ai-model-trash \{ width: 38px; height: 38px; min-height: 38px; min-width: 38px; \}/);
 });

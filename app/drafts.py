@@ -1,4 +1,5 @@
 import re
+import secrets
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Annotated
@@ -8,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -17,21 +18,28 @@ from app.authors import (
     WriteAuthor, WriteSession, author_token, create_author, lookup_author,
     require_owner, rotate_author_token, set_author_cookie,
 )
-from app.markdown import markdown_description, render_markdown
+from app.markdown import markdown_description, normalize_code_language, render_markdown
 from app.media import first_public_image_url, update_article_images
 from app.models import Article
 
 PUBLISH_KEY_HEADER = "X-Markletto-Publish-Key"
 PUBLISH_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 PRIVATE = {"Cache-Control": "no-store"}
-PAGE_HEADERS = {
-    **PRIVATE,
-    "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; "
-        "img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-    ),
-}
+
+
+def page_headers(nonce: str | None = None) -> dict[str, str]:
+    style_src = "style-src 'self'" + (f" 'nonce-{nonce}'; style-src-attr 'unsafe-inline'" if nonce else "")
+    return {
+        **PRIVATE,
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": (
+            "default-src 'self'; script-src 'self'; " + style_src + "; object-src 'none'; "
+            "img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        ),
+    }
+
+
+PAGE_HEADERS = page_headers()
 
 
 class DraftRoute(APIRoute):
@@ -69,6 +77,20 @@ TitleText = DbText
 BylineText = DbText
 
 
+class CodeSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    language: Annotated[str, Field(max_length=64)] = "text"
+    collapse: bool = True
+
+    @field_validator("language")
+    @classmethod
+    def canonical_language(cls, value: str) -> str:
+        return normalize_code_language(value)
+
+
+CodeSettings = Annotated[list[CodeSetting], Field(max_length=500)]
+
+
 class PreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     markdown: MarkdownText
@@ -77,6 +99,7 @@ class PreviewInput(BaseModel):
 class DraftInput(PreviewInput):
     title: TitleText
     author_name: BylineText
+    code_settings: CodeSettings = Field(default_factory=list)
 
 
 class DraftChanges(DraftInput):
@@ -123,13 +146,16 @@ def open_draft(request: Request, article_id: UUID):
                 status_code=303,
                 headers=PRIVATE,
             )
+        nonce = secrets.token_urlsafe(16)
         return request.app.state.templates.TemplateResponse(
             request, "index.html",
             {
                 "draft": article,
+                "editor_code_settings": article.code_settings or [],
+                "csp_nonce": nonce,
                 "publish_path": request.url_for("publish_saved_draft", article_id=article.id).path,
             },
-            headers=PAGE_HEADERS,
+            headers=page_headers(nonce),
         )
 
 
@@ -174,7 +200,7 @@ def mark_published(article: Article) -> None:
     article.published_at = article.updated_at = datetime.now(UTC)
 
 
-def apply_content(article: Article, changes: dict[str, str]) -> None:
+def apply_content(article: Article, changes: dict) -> None:
     for field, value in changes.items():
         setattr(article, field, value)
 
@@ -200,6 +226,7 @@ def replay_first_publish(
         article.title == data.title
         and article.author_name == data.author_name
         and article.markdown == data.markdown
+        and article.code_settings == data.model_dump()["code_settings"]
     )
     if same_content:
         response = Response(status_code=200, headers=headers)
@@ -328,7 +355,6 @@ def public_article(request: Request, public_id: UUID):
         is_owner = token is not None and lookup_author(session, token) == article.author_id
         path = public_path(request, public_id)
         public_url = request.app.state.public_origin + path
-        headers = {**PAGE_HEADERS, "Referrer-Policy": "no-referrer"}
         context = {
             "public_url": public_url,
             "article_meta": {
@@ -338,16 +364,24 @@ def public_article(request: Request, public_id: UUID):
             },
         }
         if is_owner:
+            nonce = secrets.token_urlsafe(16)
             return request.app.state.templates.TemplateResponse(
                 request, "index.html",
-                {**context, "draft": article, "article_path": path},
-                headers=headers,
+                {
+                    **context, "draft": article, "article_path": path,
+                    "editor_code_settings": article.code_settings or [],
+                    "csp_nonce": nonce,
+                },
+                headers=page_headers(nonce),
             )
+        headers = {**PAGE_HEADERS, "Referrer-Policy": "no-referrer"}
         return request.app.state.templates.TemplateResponse(
             request, "article.html",
             {
                 **context, "article": article,
-                "article_html": render_markdown(article.markdown, highlight_code=True),
+                "article_html": render_markdown(
+                    article.markdown, highlight_code=True, code_settings=article.code_settings or []
+                ),
             },
             headers=headers,
         )

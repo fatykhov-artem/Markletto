@@ -152,6 +152,23 @@ class FakeElement {
         return found;
     }
     focus() { this.ownerDocument.activeElement = this; }
+    cloneNode(deep = false) {
+        const clone = new FakeElement(this.tagName.toLowerCase(), this.ownerDocument);
+        clone.id = this.id;
+        clone.className = this.className;
+        clone._text = this._text;
+        clone._attrs = new Map(this._attrs);
+        clone.dataset = {...this.dataset};
+        clone.hidden = this.hidden;
+        clone.disabled = this.disabled;
+        clone.value = this.value;
+        clone.type = this.type;
+        clone.name = this.name;
+        clone.checked = this.checked;
+        clone.placeholder = this.placeholder;
+        if (deep) for (const child of this.children) clone.append(child.cloneNode(true));
+        return clone;
+    }
     getBoundingClientRect() { return {top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0}; }
     scrollIntoView() {}
 }
@@ -222,29 +239,35 @@ function buildPanel(doc) {
     resizeHandle.append(make("span"));
     const backdrop = make("div", {id: "ai-backdrop", hidden: true});
     const header = make("header", {className: "ai-header"});
-    const modelLabel = make("div", {id: "model-label"});
-    const modelName = make("span", {id: "model-name"});
-    const modelStatus = make("span", {id: "model-status", hidden: true});
-    const changeModel = make("button", {id: "change-model", text: "Change"});
-    modelLabel.append(modelName, modelStatus, changeModel);
-    const clearButton = make("button", {id: "clear", text: "Clear"});
+    const titleNode = make("span", {id: "panel-title", hidden: true});
+    const clearButton = make("button", {id: "clear", hidden: true, text: "Clear"});
     const closeButton = make("button", {id: "close"});
-    header.append(modelLabel, clearButton, closeButton);
-    const scroller = make("div", {className: "ai-scroll"});
+    header.append(titleNode, clearButton, closeButton);
     const contextBox = make("div", {id: "context", hidden: true});
     const contextText = make("blockquote", {id: "context-text"});
     const removeContext = make("button", {id: "remove-context"});
     contextBox.append(contextText, removeContext);
+    const intro = make("p", {id: "intro", hidden: true, text: "Hey! I'm your writing companion in Markletto.\nI can help you find the right words, refine your writing\nstyle, or turn a rough idea into something great.\nLet's create something worth reading! ✨"});
+    const scroller = make("div", {id: "history-scroll", className: "ai-scroll", hidden: true});
     const history = make("div", {id: "history"});
+    scroller.append(history);
     const notice = make("div", {id: "notice", hidden: true});
     const noticeText = make("p", {id: "notice-text"});
+    notice.append(noticeText);
+    const lifecycle = make("section", {id: "lifecycle", hidden: true});
+    const loadingModel = make("p", {id: "loading-model"});
+    const loadingLabel = make("p", {id: "loading-label"});
+    const percent = make("span", {id: "percent"});
     const progress = make("div", {id: "progress", hidden: true});
-    notice.append(noticeText, progress);
-    scroller.append(history, notice);
+    lifecycle.append(loadingModel, loadingLabel, percent, progress);
+    const errorBox = make("section", {id: "error-box", hidden: true});
+    const errorTitle = make("strong", {id: "error-title"});
+    const errorDescription = make("p", {id: "error-description"});
+    errorBox.append(errorTitle, errorDescription);
     const picker = make("section", {id: "picker", hidden: true});
-    const pickerHead = make("div", {className: "ai-picker-heading"});
-    const pickerTitle = make("h3", {id: "picker-title", text: "Choose a model"});
-    const freeSpaceWrap = make("span", {className: "ai-free-space"});
+    const pickerHead = make("div", {className: "picker-heading ai-picker-heading"});
+    const pickerTitle = make("h2", {id: "picker-title", text: "Choose a model"});
+    const freeSpaceWrap = make("span", {className: "free-space ai-free-space"});
     const freeSpace = make("strong", {id: "free-space", text: "Unknown"});
     freeSpaceWrap.append(freeSpace);
     pickerHead.append(pickerTitle, freeSpaceWrap);
@@ -261,33 +284,45 @@ function buildPanel(doc) {
     const deleteConfirmButton = make("button", {attrs: {value: "delete"}, text: "Delete"});
     deleteConfirmButton.value = "delete";
     deleteConfirm.append(deleteDescription, deleteCancel, deleteConfirmButton);
-    const generatingLabel = make("div", {id: "generating-label", className: "ai-generating", hidden: true, text: "Generating…"});
-    const form = make("form", {id: "composer"});
-    const inputWrap = make("div", {className: "ai-input-wrap"});
+    const chatFooter = make("footer", {id: "chat-footer"});
+    const modelLabel = make("div", {id: "model-label", className: "composer-toolbar"});
+    const modelName = make("span", {id: "model-name"});
+    const modelStatus = make("span", {id: "model-status", hidden: true});
+    const changeModel = make("button", {id: "change-model", className: "model-chip"});
+    changeModel.append(modelName, modelStatus);
+    const generatingLabel = make("div", {id: "generating-label", className: "generating-label", hidden: true, text: "Generating…"});
+    modelLabel.append(changeModel, generatingLabel);
+    const form = make("form", {id: "composer", className: "ai-composer"});
     const field = make("textarea", {id: "prompt"});
-    const send = make("button", {id: "send", className: "ai-submit"});
+    const send = make("button", {id: "send", className: "send-button ai-submit"});
     send.type = "submit";
     send.disabled = true;
     send.setAttribute("aria-label", "Send prompt");
     const sendIcon = make("img", {
         id: "send-icon",
-        attrs: {src: "/static/icons/markletto/send.svg"},
+        attrs: {src: "/static/icons/markletto/arrow-up.svg"},
         dataset: {stopIcon: "/static/icons/markletto/stop.svg"},
     });
     send.append(sendIcon);
-    inputWrap.append(field, send);
-    const hint = make("span", {id: "hint"});
-    const shortcut = make("span", {id: "shortcut"});
-    const footer = make("div", {className: "composer-footer"});
-    footer.append(hint, shortcut);
-    form.append(inputWrap, footer);
-    panel.append(resizeHandle, header, contextBox, scroller, picker, generatingLabel, form);
+    form.append(field, send);
+    chatFooter.append(modelLabel, form);
+    panel.append(resizeHandle, header, contextBox, intro, scroller, notice, lifecycle, errorBox, picker, chatFooter);
+    const copyTemplate = make("template", {id: "message-copy-button"});
+    const copyButton = make("button", {className: "icon-button message-copy"});
+    copyButton.setAttribute("title", "Copy");
+    copyButton.setAttribute("aria-label", "Copy response");
+    const copyUse = make("use");
+    copyUse.setAttribute("href", "#ai-i-copy");
+    const copyLabel = make("span", {className: "copy-label", hidden: true, text: "Copied"});
+    copyButton.append(copyUse, copyLabel);
+    copyTemplate.content = {firstElementChild: copyButton};
     return {
         panel, resizeHandle, backdrop, field, form, send, sendIcon, clearButton, changeModel, closeButton,
         modelLabel, modelName, modelStatus, header, history, notice, noticeText, progress, picker,
-        generatingLabel, contextBox, contextText, removeContext, hint, shortcut, cancelChange, install, scroller,
+        generatingLabel, contextBox, contextText, removeContext, cancelChange, install, scroller, historyScroll: scroller,
         modelList, freeSpace, freeSpaceWrap, spaceWarning, pickerError, deleteConfirm, deleteDescription,
-        deleteCancel, deleteConfirmButton,
+        deleteCancel, deleteConfirmButton, titleNode, intro, lifecycle, loadingModel, loadingLabel, percent,
+        errorBox, errorTitle, errorDescription, chatFooter, copyTemplate,
     };
 }
 
@@ -315,7 +350,11 @@ async function createFixture({
     toolbar.append(editButton);
     const generateButton = doc.createElement("button");
     generateButton.setAttribute("data-ai-generate", "");
-    doc.roots.push(elements.panel, elements.backdrop, elements.deleteConfirm, editorForm, title, toolbar, generateButton);
+    const aiToggle = doc.createElement("button");
+    aiToggle.id = "editor-ai";
+    aiToggle.setAttribute("aria-expanded", "false");
+    doc.roots.push(elements.panel, elements.backdrop, elements.deleteConfirm, elements.copyTemplate,
+        editorForm, title, toolbar, generateButton, aiToggle);
 
     let estimateValue = estimate;
     const win = {
@@ -386,9 +425,10 @@ async function createFixture({
         focus() { doc.activeElement = null; },
     };
     const mounted = ai.mountSelectionEdit(view, toolbar, elements.panel, service);
+    aiToggle.addEventListener("click", () => service.togglePanel?.());
     updateEditor = mounted.update;
     return {
-        ...elements, doc, win, view, service, calls, budgets, pending, deleteCalls, editButton, editorForm, ai, TextSelection,
+        ...elements, doc, win, view, service, calls, budgets, pending, deleteCalls, editButton, editorForm, aiToggle, ai, TextSelection,
         get cacheState() { return cacheState; },
         setEstimate(next) { estimateValue = next; },
         get state() { return state; },
@@ -396,6 +436,8 @@ async function createFixture({
         toMarkdown: openMarkdown("").toMarkdown,
         async settle(ms = 120) { await new Promise(resolve => setTimeout(resolve, ms)); },
         openPanel() { service.openPanel(); },
+        togglePanel() { service.togglePanel(); },
+        openGenerate(at) { mounted.openGenerate(at); },
         async submit(value) {
             this.typeDraft(value);
             await this.settle(120);
@@ -462,7 +504,8 @@ test("generation state replaces Send with Stop while keeping the field editable 
     assert.equal(fixture.send.getAttribute("aria-label"), "Stop generation");
     assert.equal(fixture.sendIcon.getAttribute("src"), "/static/icons/markletto/stop.svg");
     assert.equal(fixture.send.disabled, false);
-    assert.equal(fixture.changeModel.hidden, true);
+    assert.equal(fixture.changeModel.hidden, false);
+    assert.equal(fixture.changeModel.disabled, true);
     assert.equal(fixture.clearButton.disabled, true);
     assert.equal(fixture.field.value, "");
 
@@ -481,9 +524,10 @@ test("generation state replaces Send with Stop while keeping the field editable 
     assert.equal(fixture.send.type, "submit");
     assert.equal(fixture.send.classList.contains("is-stop"), false);
     assert.equal(fixture.send.getAttribute("aria-label"), "Send prompt");
-    assert.equal(fixture.sendIcon.getAttribute("src"), "/static/icons/markletto/send.svg");
+    assert.equal(fixture.sendIcon.getAttribute("src"), "/static/icons/markletto/arrow-up.svg");
     assert.equal(fixture.field.value, "Next prompt");
     assert.equal(fixture.changeModel.hidden, false);
+    assert.equal(fixture.changeModel.disabled, false);
     assert.equal(fixture.clearButton.disabled, false);
     assert.equal(fixture.send.disabled, false);
     assert.equal(fixture.win.localStorage.getItem("markletto.ai.history.v1:new"), null);
@@ -659,6 +703,70 @@ test("Delete context removes selected text without touching article, history, dr
     assert.ok(fixture.toMarkdown(fixture.state.doc).includes("Closing note"));
 });
 
+test("Clear removes only conversation history and keeps selected text, target, model and panel settings", async () => {
+    const selected = "old";
+    const source = "Before old after.";
+    const scope = "article:/articles/test";
+    const historyKey = `markletto.ai.history.v1:${scope}`;
+    const storage = memoryStorage({
+        [historyKey]: JSON.stringify({
+            version: 1,
+            messages: [{role: "user", text: "Earlier"}, {role: "assistant", text: "Answer", inserted: true}],
+        }),
+        "markletto.ai.model": "model",
+        "markletto.ai.panel-height": "360",
+    });
+    const fixture = await createFixture({source, from: 8, to: 11, storage, scope});
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.contextBox.hidden, false);
+    assert.equal(fixture.contextText.textContent, selected);
+    assert.equal(fixture.history.children.length, 2);
+    assert.equal(fixture.clearButton.disabled, false);
+
+    fire(fixture.clearButton, "click");
+    await fixture.settle(120);
+    assert.equal(fixture.history.children.length, 0);
+    assert.equal(fixture.contextBox.hidden, false);
+    assert.equal(fixture.contextText.textContent, selected);
+    assert.equal(fixture.toMarkdown(fixture.state.doc), source);
+    assert.equal(storage.getItem(historyKey), null);
+    assert.equal(storage.getItem("markletto.ai.model"), "model");
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "360");
+    assert.equal(fixture.service.state.active, "model");
+    assert.equal(fixture.clearButton.disabled, true);
+
+    await fixture.submit("Rewrite it");
+    assert.equal(fixture.calls.length, 1);
+    assert.deepEqual(fixture.calls[0], {
+        mode: "edit", instruction: "Rewrite it", selection: selected, history: [], title: "Article title",
+    });
+    fixture.pending[0].resolve("new");
+    await fixture.settle(120);
+    assert.equal(fixture.toMarkdown(fixture.state.doc), "Before new after.");
+
+    const reopened = await createFixture({source, from: 8, to: 11, storage, scope});
+    reopened.openPanel();
+    await reopened.settle(20);
+    assert.equal(reopened.history.children.length, 2, "new exchange is persisted after clear");
+    fire(reopened.clearButton, "click");
+    await reopened.settle(120);
+    assert.equal(storage.getItem(historyKey), null);
+
+    const reloaded = await createFixture({source, from: 8, to: 11, storage, scope});
+    reloaded.openPanel();
+    await reloaded.settle(20);
+    assert.equal(reloaded.history.children.length, 0, "cleared history must not return after reload");
+    assert.equal(reloaded.contextBox.hidden, false);
+    assert.equal(reloaded.contextText.textContent, selected);
+    assert.equal(reloaded.panel.dataset.state, "selection");
+    fire(reloaded.removeContext, "click");
+    await reloaded.settle(120);
+    assert.equal(reloaded.contextBox.hidden, true);
+    assert.equal(reloaded.history.children.length, 0);
+    assert.equal(storage.getItem(historyKey), null);
+});
+
 test("resize handle changes only height, clamps to 80% viewport and persists across reopen and reload", async () => {
     const storage = memoryStorage();
     const fixture = await createFixture({source: "Before old after.", from: 8, to: 11, storage});
@@ -713,7 +821,7 @@ test("keyboard resize and empty history honor pinned elements and keep stored he
     fixture.scroller.getBoundingClientRect = () => ({top: 100, left: 0, bottom: 300, right: 560, width: 560, height: 200});
     fixture.header.getBoundingClientRect = () => ({height: 100});
     fixture.contextBox.getBoundingClientRect = () => ({height: 80});
-    fixture.form.getBoundingClientRect = () => ({height: 90});
+    fixture.chatFooter.getBoundingClientRect = () => ({height: 90});
     fixture.win.getComputedStyle = () => ({
         paddingTop: "18px", paddingBottom: "18px", borderTopWidth: "1px",
         borderBottomWidth: "1px", rowGap: "14px", gap: "14px", display: "flex",
@@ -750,14 +858,15 @@ test("small resize does not ratchet the minimum in auto-height empty and selecti
     fixture.scroller.getBoundingClientRect = () => ({top: 100, left: 0, bottom: 100, right: 560, width: 560, height: 0});
     fixture.header.getBoundingClientRect = () => ({height: 60});
     fixture.contextBox.getBoundingClientRect = () => ({height: 80});
-    fixture.form.getBoundingClientRect = () => ({height: 60});
+    fixture.chatFooter.getBoundingClientRect = () => ({height: 60});
     fixture.win.getComputedStyle = () => ({
         paddingTop: "18px", paddingBottom: "18px", borderTopWidth: "1px",
         borderBottomWidth: "1px", rowGap: "14px", gap: "14px", display: "flex",
     });
     fixture.openPanel();
     await fixture.settle(20);
-    // selection + context: chrome = 60 + 80 + 60 + 36 + 2 + 3*14 = 280.
+    // selection + context (no history): header 60 + context 80 + footer 60
+    // + intro slot 0 + padding 36 + border 2 + 3 gaps * 14 = 280.
     fire(fixture.resizeHandle, "keydown", {key: "ArrowUp"});
     assert.equal(fixture.panel.style.props["--ai-panel-height"], "296px");
     fire(fixture.resizeHandle, "keydown", {key: "ArrowDown"});
@@ -772,6 +881,153 @@ test("small resize does not ratchet the minimum in auto-height empty and selecti
     assert.equal(fixture.panel.style.props["--ai-panel-height"], "280px");
     fire(fixture.resizeHandle, "pointerup", {clientY: 100, pointerId: 7});
     assert.equal(storage.getItem("markletto.ai.panel-height"), "280");
+});
+
+function aiPanelGeometry(fixture, heights = {}) {
+    const rect = (value) => ({top: 0, left: 0, bottom: value, right: 560, width: 560, height: value});
+    const sizes = {header: 40, intro: 26, footer: 93, context: 0, ...heights};
+    fixture.header.getBoundingClientRect = () => rect(sizes.header);
+    fixture.intro.getBoundingClientRect = () => rect(sizes.intro);
+    fixture.chatFooter.getBoundingClientRect = () => rect(sizes.footer);
+    fixture.contextBox.getBoundingClientRect = () => rect(sizes.context);
+    fixture.scroller.getBoundingClientRect = () => rect(0);
+    fixture.panel.getBoundingClientRect = () => {
+        const applied = parseInt(fixture.panel.style.props["--ai-panel-height"] || "", 10);
+        const height = Number.isFinite(applied) ? applied :
+            sizes.header + sizes.intro + sizes.context + sizes.footer;
+        return rect(height);
+    };
+    fixture.win.getComputedStyle = element => {
+        if (element === fixture.panel) return {
+            display: "flex", paddingTop: "17px", paddingBottom: "18px",
+            borderTopWidth: "1px", borderBottomWidth: "1px", rowGap: "16px", gap: "16px",
+        };
+        if (element === fixture.intro) return {display: "block", marginTop: "10px", marginBottom: "13px"};
+        return {display: "flex", marginTop: "0px", marginBottom: "0px"};
+    };
+    return sizes;
+}
+
+test("empty chat minimum follows content including margins and textarea growth", async () => {
+    const fixture = await createFixture({source: "Plain paragraph."});
+    const sizes = aiPanelGeometry(fixture);
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.dataset.state, "empty");
+    // header 40 + (intro 26 + margins 23) + footer 93 + frame 37 + 2 gaps 32.
+    assert.equal(fixture.panel.style.props["--ai-panel-min-height"], "251px");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], undefined);
+
+    sizes.footer = 133;
+    fixture.typeDraft("First line\nSecond line");
+    assert.equal(fixture.panel.style.props["--ai-panel-min-height"], "291px");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], undefined);
+});
+
+test("history chat keeps 200px of messages, expands on first exchange and preserves a larger stored height", async () => {
+    const scope = "article:/articles/minimum";
+    const historyKey = `markletto.ai.history.v1:${scope}`;
+    const history = JSON.stringify({
+        version: 1,
+        messages: [{role: "user", text: "Hello"}, {role: "assistant", text: "Answer", inserted: true}],
+    });
+    const storage = memoryStorage({
+        [historyKey]: history,
+        "markletto.ai.panel-height": "360",
+    });
+    const fixture = await createFixture({source: "Plain paragraph.", storage, scope});
+    aiPanelGeometry(fixture);
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.dataset.hasHistory, "true");
+    // header 40 + footer 93 + frame 37 + 2 gaps 32 + 200px history area.
+    assert.equal(fixture.panel.style.props["--ai-panel-min-height"], "402px");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "402px");
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "360");
+
+    fire(fixture.resizeHandle, "pointerdown", {clientY: 100, pointerId: 11, button: 0});
+    fire(fixture.resizeHandle, "pointermove", {clientY: 400, pointerId: 11});
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "402px");
+    fire(fixture.resizeHandle, "pointerup", {clientY: 400, pointerId: 11});
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "402");
+
+    fire(fixture.resizeHandle, "pointerdown", {clientY: 100, pointerId: 12, button: 0});
+    fire(fixture.resizeHandle, "pointermove", {clientY: 50, pointerId: 12});
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "452px");
+    fire(fixture.resizeHandle, "pointerup", {clientY: 50, pointerId: 12});
+    fire(fixture.resizeHandle, "keydown", {key: "ArrowDown", shiftKey: true});
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "402px");
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "402");
+
+    const larger = await createFixture({
+        source: "Plain paragraph.",
+        storage: memoryStorage({[historyKey]: history, "markletto.ai.panel-height": "600"}),
+        scope,
+    });
+    aiPanelGeometry(larger);
+    larger.openPanel();
+    await larger.settle(20);
+    assert.equal(larger.panel.style.props["--ai-panel-min-height"], "402px");
+    assert.equal(larger.panel.style.props["--ai-panel-height"], "600px");
+});
+
+test("sending the first message raises a short panel to the history minimum and keeps the user height preference", async () => {
+    const storage = memoryStorage({"markletto.ai.panel-height": "260"});
+    const fixture = await createFixture({source: "Plain paragraph.", storage});
+    aiPanelGeometry(fixture);
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.dataset.state, "empty");
+    assert.equal(fixture.panel.style.props["--ai-panel-min-height"], "251px");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "260px");
+
+    await fixture.submit("First message");
+    fixture.pending[0].resolve("First answer");
+    await fixture.settle(120);
+    assert.equal(fixture.panel.dataset.hasHistory, "true");
+    assert.equal(fixture.panel.style.props["--ai-panel-min-height"], "402px");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "402px");
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "260");
+
+    fire(fixture.clearButton, "click");
+    await fixture.settle(120);
+    assert.equal(fixture.panel.dataset.hasHistory, "false");
+    assert.equal(fixture.panel.style.props["--ai-panel-min-height"], "251px");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "260px");
+});
+
+test("panel minimum height respects the 80% viewport limit on small screens", async () => {
+    const {clampPanelHeight, PANEL_HEIGHT_RATIO, HISTORY_MIN_HEIGHT} =
+        await import("../../app/editor/ai/prompt-panel.mjs");
+    assert.equal(PANEL_HEIGHT_RATIO, 0.8);
+    assert.equal(HISTORY_MIN_HEIGHT, 200);
+    assert.equal(clampPanelHeight(900, 400, 394), 320);
+    assert.equal(clampPanelHeight(900, 250, 247), 200);
+    assert.equal(clampPanelHeight(100, 900, 247), 247);
+
+    const scope = "article:/articles/small";
+    const historyKey = `markletto.ai.history.v1:${scope}`;
+    const storage = memoryStorage({
+        [historyKey]: JSON.stringify({
+            version: 1,
+            messages: [{role: "user", text: "Hello"}, {role: "assistant", text: "Answer", inserted: true}],
+        }),
+        "markletto.ai.panel-height": "500",
+    });
+    const fixture = await createFixture({source: "Plain paragraph.", storage, scope});
+    fixture.win.visualViewport = {height: 400, addEventListener() {}};
+    aiPanelGeometry(fixture);
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.style.props["--ai-panel-min-height"], "402px");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "320px");
+    assert.ok(parseInt(fixture.panel.style.props["--ai-panel-height"], 10) <= 400 * 0.8);
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "500");
+
+    fire(fixture.resizeHandle, "keydown", {key: "ArrowUp"});
+    fire(fixture.resizeHandle, "keydown", {key: "ArrowDown"});
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "320px");
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "500");
 });
 
 test("reopening the panel during a cancelled request recalculates the budget for the preserved draft", async () => {
@@ -802,11 +1058,187 @@ test("mobile sheet is modal with a backdrop, inert editor and restores state on 
     assert.equal(fixture.panel.getAttribute("aria-modal"), "true");
     assert.equal(fixture.backdrop.hidden, false);
     assert.equal(fixture.editorForm.inert, true);
+    fire(fixture.backdrop, "click");
+    assert.equal(fixture.panel.hidden, false, "backdrop click must not close the panel");
+    fire(fixture.doc, "keydown", {key: "Escape"});
+    assert.equal(fixture.panel.hidden, false, "Escape must not close the panel");
     fire(fixture.closeButton, "click");
     assert.equal(fixture.panel.hidden, true);
     assert.equal(fixture.panel.getAttribute("aria-modal"), "false");
     assert.equal(fixture.backdrop.hidden, true);
     assert.equal(fixture.editorForm.inert, false);
+});
+
+test("repeated AI entry points keep the panel open and update Selected text without resetting state", async () => {
+    const scope = "article:/articles/test";
+    const historyKey = `markletto.ai.history.v1:${scope}`;
+    const storage = memoryStorage({
+        [historyKey]: JSON.stringify({
+            version: 1,
+            messages: [{role: "user", text: "Earlier"}, {role: "assistant", text: "Answer", inserted: true}],
+        }),
+        "markletto.ai.model": "model",
+        "markletto.ai.panel-height": "360",
+    });
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11, storage, scope});
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.contextText.textContent, "old");
+    const historyBefore = fixture.history.children.length;
+    const heightBefore = fixture.panel.style.props["--ai-panel-height"];
+    assert.equal(heightBefore, "360px");
+    fixture.typeDraft("Keep this draft");
+
+    // Reopening through the non-toggle open API keeps the existing panel open.
+    fixture.openPanel();
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.field.value, "Keep this draft");
+
+    // Pressing the floating AI button updates Selected text and context while
+    // preserving draft, history, model and height.
+    fixture.view.dispatch(fixture.state.tr.setSelection(fixture.TextSelection.create(fixture.state.doc, 12, 18)));
+    fire(fixture.editButton, "click");
+    assert.equal(fixture.panel.hidden, false, "AI in the formatting toolbar must not close the panel");
+    assert.equal(fixture.contextText.textContent, "after.");
+    assert.equal(fixture.contextBox.hidden, false);
+    assert.equal(fixture.field.value, "Keep this draft");
+    assert.equal(fixture.history.children.length, historyBefore);
+    assert.equal(storage.getItem(historyKey) !== null, true);
+    assert.equal(fixture.service.state.active, "model");
+    assert.equal(storage.getItem("markletto.ai.model"), "model");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], heightBefore);
+    fire(fixture.editButton, "click");
+    assert.equal(fixture.panel.hidden, false, "repeated floating AI must not toggle the panel");
+    await fixture.settle(120);
+    assert.ok(fixture.budgets.some(operation => operation.mode === "edit" &&
+        operation.selection === "after." && operation.instruction === "Keep this draft"));
+    fire(fixture.form, "submit", {preventDefault() { this.defaultPrevented = true; }});
+    assert.equal(fixture.calls.length, 1);
+    assert.deepEqual(fixture.calls[0], {
+        mode: "edit", instruction: "Keep this draft", selection: "after.",
+        history: [{role: "user", text: "Earlier"}, {role: "assistant", text: "Answer"}],
+        title: "Article title",
+    });
+    fixture.pending[0].resolve("rewritten");
+    await fixture.settle(120);
+    assert.equal(fixture.toMarkdown(fixture.state.doc), "Before old rewritten");
+    assert.equal(fixture.panel.hidden, false);
+
+    // The + menu AI anchor also updates the open panel without closing it.
+    fixture.typeDraft("Another draft");
+    fixture.openGenerate(fixture.state.doc.content.size);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.field.value, "Another draft");
+    assert.equal(fixture.contextText.textContent, "");
+    fixture.openGenerate(fixture.state.doc.content.size);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.field.value, "Another draft");
+});
+
+test("the dock AI button toggles the panel and reopening preserves conversation, context, model and height", async () => {
+    const scope = "article:/articles/dock-toggle";
+    const historyKey = `markletto.ai.history.v1:${scope}`;
+    const storage = memoryStorage({
+        [historyKey]: JSON.stringify({
+            version: 1,
+            messages: [{role: "user", text: "Earlier"}, {role: "assistant", text: "Answer", inserted: true}],
+        }),
+        "markletto.ai.model": "model",
+        "markletto.ai.panel-height": "360",
+    });
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11, storage, scope});
+    assert.equal(fixture.aiToggle.getAttribute("aria-expanded"), "false");
+
+    fire(fixture.aiToggle, "click");
+    await fixture.settle(20);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.aiToggle.getAttribute("aria-expanded"), "true");
+    assert.equal(fixture.contextText.textContent, "old");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "360px");
+    const historyBefore = fixture.history.children.length;
+    assert.ok(historyBefore > 0);
+    assert.equal(fixture.service.state.ready, true);
+    assert.equal(fixture.service.state.active, "model");
+
+    fire(fixture.aiToggle, "click");
+    await fixture.settle(20);
+    assert.equal(fixture.panel.hidden, true);
+    assert.equal(fixture.aiToggle.getAttribute("aria-expanded"), "false");
+    assert.equal(fixture.service.state.ready, true, "closing must not unload the model");
+    assert.equal(fixture.service.state.active, "model");
+    assert.equal(storage.getItem("markletto.ai.model"), "model");
+
+    fire(fixture.aiToggle, "click");
+    await fixture.settle(20);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.aiToggle.getAttribute("aria-expanded"), "true");
+    assert.equal(fixture.contextText.textContent, "old");
+    assert.equal(fixture.history.children.length, historyBefore);
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], "360px");
+    assert.equal(fixture.service.state.ready, true);
+    assert.equal(fixture.service.state.active, "model");
+});
+
+test("Escape, backdrop and outside clicks never close the panel; only the close button does", async () => {
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.typeDraft("Unsent");
+    fire(fixture.field, "keydown", {key: "Escape"});
+    assert.equal(fixture.panel.hidden, false, "Escape must not close the panel");
+    fire(fixture.doc, "keydown", {key: "Escape"});
+    assert.equal(fixture.panel.hidden, false, "document Escape must not close the panel");
+    fire(fixture.backdrop, "click");
+    assert.equal(fixture.panel.hidden, false, "backdrop click must not close the panel");
+    fire(fixture.editorForm, "click");
+    assert.equal(fixture.panel.hidden, false, "outside click must not close the panel");
+    fire(fixture.editButton, "click");
+    assert.equal(fixture.panel.hidden, false, "repeated AI must not close the panel");
+    assert.equal(fixture.field.value, "Unsent");
+    fire(fixture.closeButton, "click");
+    assert.equal(fixture.panel.hidden, true);
+});
+
+test("changing Selected text during generation keeps the running request target", async () => {
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11});
+    fixture.openPanel();
+    await fixture.settle(20);
+    await fixture.submit("Replace it");
+    assert.equal(fixture.calls.length, 1);
+    assert.equal(fixture.calls[0].selection, "old");
+    fixture.view.dispatch(fixture.state.tr.setSelection(fixture.TextSelection.create(fixture.state.doc, 12, 18)));
+    assert.equal(fixture.contextText.textContent, "old");
+    assert.equal(fixture.editButton.disabled, true);
+    fire(fixture.editButton, "click");
+    fixture.openGenerate(fixture.state.doc.content.size);
+    fixture.pending[0].resolve("new");
+    await fixture.settle(120);
+    assert.equal(fixture.toMarkdown(fixture.state.doc), "Before new after.");
+    assert.equal(fixture.calls.length, 1);
+});
+
+test("without a ready model the open panel keeps its model state and later uses the new selection", async () => {
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11, ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.dataset.state, "no-model");
+    assert.equal(fixture.picker.hidden, false);
+    fixture.view.dispatch(fixture.state.tr.setSelection(fixture.TextSelection.create(fixture.state.doc, 12, 18)));
+    fire(fixture.editButton, "click");
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.panel.dataset.state, "no-model");
+    assert.equal(fixture.picker.hidden, false);
+    fixture.service.emitState({phase: "ready", ready: true, active: "model", selected: "model"});
+    await fixture.settle(120);
+    assert.equal(fixture.panel.dataset.state, "selection");
+    assert.equal(fixture.contextBox.hidden, false);
+    assert.equal(fixture.contextText.textContent, "after.");
+    assert.ok(fixture.budgets.some(operation => operation.mode === "edit" && operation.selection === "after."));
+    fixture.typeDraft("Rewrite it");
+    await fixture.settle(120);
+    fire(fixture.form, "submit", {preventDefault() { this.defaultPrevented = true; }});
+    assert.equal(fixture.calls.at(-1).selection, "after.");
 });
 
 function modelOption(fixture, id) {
@@ -876,7 +1308,7 @@ test("downloaded and partial models expose trash with confirmation; deleting upd
 
     assert.equal(optionFirst.remove.getAttribute("title"), "Delete model");
     assert.equal(optionFirst.remove.getAttribute("aria-label"), "Delete Qwen2.5 0.5B Instruct");
-    assert.equal(optionFirst.remove.className, "ai-icon ai-model-trash");
+    assert.equal(optionFirst.remove.className, "icon-button ai-model-trash");
     assert.equal(optionFirst.size.textContent, "291 MB");
     assert.equal(optionFirst.tags.length > 0, true);
     fire(optionFirst.remove, "click");
@@ -1000,7 +1432,9 @@ test("generate inserts Markdown blocks at the original anchor and keeps the pane
     assert.equal(fixture.send.type, "submit");
     assert.equal(fixture.generatingLabel.hidden, true);
     assert.equal(fixture.history.children.length, 2);
-    assert.match(fixture.history.children[1].textContent, /Inserted into article/);
+    assert.doesNotMatch(fixture.history.children[1].textContent, /Inserted into article/);
+    assert.match(fixture.history.children[1].textContent, /## New/);
+    assert.ok(fixture.history.children[1].querySelector(".message-actions"));
 });
 
 test("unsaved editor tabs keep separate in-memory AI history", async () => {
@@ -1043,4 +1477,110 @@ test("publishing moves the current unsaved conversation into the article scope",
     ]);
     assert.equal(fixture.history.children.length, 2);
     assert.equal(storage.getItem("markletto.ai.history.v1:new"), null);
+});
+
+test("FEAT-006 header, intro, title, Clear and copy follow the graphite panel contract", async () => {
+    const empty = await createFixture({source: "Text."});
+    empty.openPanel();
+    await empty.settle(20);
+    assert.equal(empty.panel.dataset.state, "empty");
+    assert.equal(empty.panel.dataset.chat, "true");
+    assert.equal(empty.intro.hidden, false);
+    assert.equal(empty.titleNode.hidden, true);
+    assert.equal(empty.clearButton.hidden, true);
+    assert.equal(empty.contextBox.hidden, true);
+    assert.equal(empty.scroller.hidden, true);
+    assert.equal(empty.chatFooter.hidden, false);
+
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11});
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.dataset.state, "selection");
+    assert.equal(fixture.intro.hidden, false);
+    assert.equal(fixture.titleNode.hidden, false);
+    assert.equal(fixture.titleNode.textContent, "Article title");
+    assert.equal(fixture.clearButton.hidden, true);
+    const title = fixture.doc.getElementById("draft-title");
+    title.value = "Updated title";
+    fire(title, "input");
+    assert.equal(fixture.titleNode.textContent, "Updated title");
+
+    await fixture.submit("Rewrite it");
+    assert.equal(fixture.intro.hidden, true, "greeting hides as soon as the first message is sent");
+    assert.equal(JSON.stringify(fixture.calls[0]).includes("writing companion"), false,
+        "greeting text is not sent to the model");
+    const captured = [];
+    fixture.win.navigator.clipboard = {writeText: async text => { captured.push(text); }};
+    fixture.pending[0].resolve("**new**");
+    await fixture.settle(120);
+    assert.equal(fixture.panel.dataset.state, "selection");
+    assert.equal(fixture.intro.hidden, true);
+    assert.equal(fixture.scroller.hidden, false);
+    assert.equal(fixture.clearButton.hidden, false);
+    const assistant = fixture.history.children[1];
+    assert.equal(assistant.className, "ai-message assistant");
+    assert.doesNotMatch(assistant.textContent, /Inserted into article/);
+    const copy = assistant.querySelector(".message-actions").children[0];
+    assert.equal(copy.getAttribute("aria-label"), "Copy response");
+    const copyUse = copy.querySelector("use");
+    const copyLabel = copy.querySelector(".copy-label");
+    assert.equal(copyUse.getAttribute("href"), "#ai-i-copy");
+    assert.equal(copyLabel.hidden, true);
+    fire(copy, "click");
+    await fixture.settle(5);
+    assert.deepEqual(captured, ["**new**"]);
+    assert.equal(copyUse.getAttribute("href"), "#ai-i-check");
+    assert.equal(copyLabel.hidden, false);
+    fire(fixture.clearButton, "click");
+    await fixture.settle(20);
+    assert.equal(fixture.titleNode.hidden, false);
+    assert.equal(fixture.titleNode.textContent, "Updated title");
+    assert.equal(fixture.clearButton.hidden, true);
+    assert.equal(fixture.intro.hidden, false, "Clear restores the greeting for an empty history");
+    fire(fixture.removeContext, "click");
+    await fixture.settle(20);
+    assert.equal(fixture.titleNode.hidden, true);
+    assert.equal(fixture.intro.hidden, false);
+});
+
+test("FEAT-006 lifecycle, model errors and storage-full states render dedicated notices and picker", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.dataset.state, "no-model");
+    assert.equal(fixture.picker.hidden, false);
+    assert.equal(fixture.chatFooter.hidden, true);
+    assert.equal(fixture.intro.hidden, true);
+    assert.equal(fixture.lifecycle.hidden, true);
+    assert.equal(fixture.errorBox.hidden, true);
+
+    fixture.service.emitState({phase: "downloading", progress: 0.64, ready: false, error: null});
+    assert.equal(fixture.panel.dataset.state, "loading");
+    assert.equal(fixture.lifecycle.hidden, false);
+    assert.equal(fixture.loadingLabel.textContent, "Downloading model…");
+    assert.equal(fixture.percent.textContent, "64%");
+    assert.equal(fixture.progress.hidden, false);
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), "64");
+    assert.equal(fixture.picker.hidden, true);
+
+    fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+    assert.equal(fixture.panel.dataset.state, "installing");
+    assert.equal(fixture.loadingLabel.textContent, "Installing model…");
+    assert.equal(fixture.percent.textContent, "100%");
+
+    fixture.service.emitState({
+        phase: "error", ready: false,
+        error: "Browser storage is full. Free up space or choose a smaller model.",
+    });
+    assert.equal(fixture.panel.dataset.state, "storage-full");
+    assert.equal(fixture.errorBox.hidden, false);
+    assert.equal(fixture.errorTitle.textContent, "Browser storage is full");
+    assert.equal(fixture.errorDescription.textContent, "Free up space or choose a smaller model.");
+    assert.equal(fixture.picker.hidden, false);
+    assert.equal(fixture.lifecycle.hidden, true);
+
+    fixture.service.emitState({phase: "error", ready: false, error: "No compatible GPU."});
+    assert.equal(fixture.panel.dataset.state, "error");
+    assert.equal(fixture.errorTitle.textContent, "Couldn't load this model");
+    assert.equal(fixture.errorDescription.textContent, "No compatible GPU.");
 });

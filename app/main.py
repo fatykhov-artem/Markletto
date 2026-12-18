@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import secrets
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +17,7 @@ from app import __version__
 from app.authors import router as author_router
 from app.config import Settings
 from app.db import build_engine
-from app.drafts import PAGE_HEADERS, router as drafts_router
+from app.drafts import page_headers, router as drafts_router
 from app.media import router as media_router
 
 APP_DIR = Path(__file__).resolve().parent
@@ -172,8 +173,10 @@ def create_app() -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
+        nonce = secrets.token_urlsafe(16)
         return app.state.templates.TemplateResponse(
-            request=request, name="index.html", headers=PAGE_HEADERS
+            request=request, name="index.html",
+            context={"csp_nonce": nonce}, headers=page_headers(nonce)
         )
 
     @app.get("/health", responses={503: {"description": "PostgreSQL unavailable"}})

@@ -1,5 +1,7 @@
 import {NodeSelection, Selection} from "prosemirror-state";
+import {redo, undo} from "prosemirror-history";
 import {dispatchBlockChange} from "./blocks.mjs";
+import {IMAGE_HISTORY_META, historyShortcut} from "./undo-history.mjs";
 
 const imagePath = /^\/media\/images\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const allowedTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -23,6 +25,7 @@ export function completeImage(state, id, url) {
     if (state.selection instanceof NodeSelection && state.selection.from === slot.at) {
         tr.setSelection(NodeSelection.create(tr.doc, slot.at + 1));
     }
+    tr.setMeta(IMAGE_HISTORY_META, {id});
     return tr;
 }
 
@@ -112,6 +115,15 @@ export function mountImageUploads(shell, getView) {
             if (!["Backspace", "Delete"].includes(event.key)) return;
             event.preventDefault();
             if (select()) deleteImageBlock(view.state, tr => dispatchBlockChange(view, tr));
+        });
+        dom.addEventListener("keydown", event => {
+            if (event.defaultPrevented || event.isComposing) return;
+            const action = historyShortcut(event);
+            if (!action) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (action === "undo") undo(view.state, view.dispatch);
+            else redo(view.state, view.dispatch);
         });
         return {
             dom,

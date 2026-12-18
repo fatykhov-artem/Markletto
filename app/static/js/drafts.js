@@ -5,7 +5,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const title = document.getElementById("draft-title");
     const authorName = document.getElementById("author-name");
     const markdown = document.getElementById("content");
+    const codeSettings = document.getElementById("code-settings");
     const publishButton = document.getElementById("publish-button");
+    const publishLabel = document.getElementById("publish-label");
+    const publishIcon = document.getElementById("publish-icon");
+    const dock = document.getElementById("bottom-navigation");
     const status = document.getElementById("editor-status");
     const overLimitFields = new WeakSet();
 
@@ -108,6 +112,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const fetchOptions = {mode: "same-origin", redirect: "error"};
     let articlePath = form.dataset.articlePath;
     let version = form.dataset.articleVersion || "";
+    let published = !!articlePath;
+    let publishing = false;
+    let editorReady = publishButton?.dataset && "editorReady" in publishButton.dataset
+        ? publishButton.dataset.editorReady === "true"
+        : publishButton?.disabled !== true;
     function makePublishKey() {
         const bytes = new Uint8Array(32);
         if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
@@ -128,20 +137,59 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         window.history.replaceState(null, "", path);
         articlePath = path;
+        published = true;
         if (form.dataset) form.dataset.aiScope = `article:${path}`;
         if (typeof form.dispatchEvent === "function" && typeof CustomEvent === "function") {
             form.dispatchEvent(new CustomEvent("markletto-ai-scope-change", {bubbles: true}));
         }
     }
 
-    const snapshot = () => ({
-        title: title.value,
-        author_name: authorName.value,
-        markdown: markdown.value,
-    });
+    function parseCodeSettings() {
+        if (!codeSettings || !codeSettings.value) return [];
+        try {
+            const parsed = JSON.parse(codeSettings.value);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    }
+    const snapshot = () => {
+        const result = {title: title.value, author_name: authorName.value, markdown: markdown.value};
+        if (codeSettings) result.code_settings = parseCodeSettings();
+        return result;
+    };
     let baseline = snapshot();
     const unconfirmed = new Set();
     let warningActive = false;
+
+    function sameValue(left, right) {
+        if (left === right) return true;
+        return typeof left === "object" && typeof right === "object" &&
+            JSON.stringify(left) === JSON.stringify(right);
+    }
+    function changedFromBaseline(field, value) {
+        return !sameValue(value, baseline[field]);
+    }
+    function isDirty() {
+        return Object.entries(snapshot()).some(([field, value]) => changedFromBaseline(field, value));
+    }
+    function hasUnsavedChanges() {
+        return isDirty() || (published && unconfirmed.size > 0);
+    }
+    function syncPublishButton() {
+        const pending = hasUnsavedChanges();
+        const state = !published ? "draft" : pending ? "dirty" : "clean";
+        if (dock?.dataset) dock.dataset.state = state;
+        if (publishButton?.dataset) publishButton.dataset.state = state;
+        if (publishLabel) publishLabel.textContent = published ? "Save" : "Publish";
+        publishIcon?.setAttribute?.("href", published ? "#i-save" : "#i-publish");
+        if (publishButton) {
+            const disabled = !editorReady || publishing || (published && !pending);
+            if (publishButton.disabled !== disabled) publishButton.disabled = disabled;
+            publishButton.setAttribute?.("title", !published ? "Publish article" :
+                pending ? "Save changes" : "No unsaved changes");
+        }
+    }
 
     function warnBeforeLeaving(event) {
         event.preventDefault();
@@ -149,18 +197,21 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function trackChanges() {
-        const dirty = Object.entries(snapshot()).some(([field, value]) => value !== baseline[field]);
-        if (dirty === warningActive) return;
-        warningActive = dirty;
-        if (dirty) window.addEventListener("beforeunload", warnBeforeLeaving);
-        else window.removeEventListener("beforeunload", warnBeforeLeaving);
+        const dirty = isDirty();
+        if (dirty !== warningActive) {
+            warningActive = dirty;
+            if (dirty) window.addEventListener("beforeunload", warnBeforeLeaving);
+            else window.removeEventListener("beforeunload", warnBeforeLeaving);
+        }
+        syncPublishButton();
     }
 
     form.addEventListener("input", trackChanges);
+    syncPublishButton();
 
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        if (publishButton.disabled) return;
+        if (publishButton.disabled || publishing) return;
         if (window.location.protocol !== "https:") {
             status.textContent = "Publishing requires HTTPS.";
             return;
@@ -170,11 +221,13 @@ document.addEventListener("DOMContentLoaded", () => {
             status.textContent = "Publishing a new article requires a browser that supports Web Locks.";
             return;
         }
-        publishButton.disabled = true;
+        publishing = true;
+        syncPublishButton();
         status.textContent = "Publishing…";
         const sent = snapshot();
         const payload = needsLock ? sent : Object.fromEntries(
-            Object.entries(sent).filter(([field, value]) => value !== baseline[field] || unconfirmed.has(field))
+            Object.entries(sent).filter(([field, value]) =>
+                changedFromBaseline(field, value) || unconfirmed.has(field))
         );
         function rememberUnconfirmed() {
             for (const field of Object.keys(payload)) unconfirmed.add(field);
@@ -240,7 +293,8 @@ document.addEventListener("DOMContentLoaded", () => {
             rememberUnconfirmed();
             status.textContent = "Could not confirm publication. Your text is still in the editor.";
         } finally {
-            publishButton.disabled = false;
+            publishing = false;
+            syncPublishButton();
         }
     });
 });
