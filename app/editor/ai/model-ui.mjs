@@ -47,6 +47,10 @@ export function mountLocalAI(page) {
         checkCompatibility: model => assertWebGPU(win, model),
         checkCache: id => hasCachedModel(win.caches, id),
         readCacheStatus: () => getModelCacheStatus(win.caches),
+        readStorageEstimate: () => {
+            const storage = win.navigator?.storage;
+            return typeof storage?.estimate === "function" ? storage.estimate() : null;
+        },
         createRuntime: onFatal => connectWorker(new win.Worker(askPanel.dataset.workerUrl, {type: "module"}), onFatal),
     });
 

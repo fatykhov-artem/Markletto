@@ -201,6 +201,38 @@ export function insertGenerated(state, at, output) {
     return checkedReplace(state, position, position, new Slice(parsed.content, 0, 0));
 }
 
+const isListNode = (schema, node) => node.type === schema.nodes.bullet_list || node.type === schema.nodes.ordered_list;
+
+function blockSlice(schema, parent, parsed) {
+    if (isListNode(schema, parent)) {
+        if (parsed.childCount === 1 && isListNode(schema, parsed.firstChild)) {
+            return new Slice(parsed.firstChild.content, 0, 0);
+        }
+        const items = [];
+        let fits = true;
+        parsed.forEach(block => {
+            if (block.type === schema.nodes.list_item) items.push(block);
+            else if (block.type === schema.nodes.paragraph) items.push(schema.nodes.list_item.create(null, block));
+            else fits = false;
+        });
+        if (fits && items.length) return new Slice(Fragment.fromArray(items), 0, 0);
+    }
+    return new Slice(parsed.content, 0, 0);
+}
+
+function coversNodeText($from, $to, depth) {
+    if (depth < 1 || $from.depth < depth || $to.depth < depth) return false;
+    if ($from.node(depth - 1) !== $to.node(depth - 1)) return false;
+    if ($from.parentOffset !== 0 || $to.parentOffset !== $to.parent.content.size) return false;
+    for (let level = depth; level < $from.depth; level++) {
+        if ($from.index(level) !== 0) return false;
+    }
+    for (let level = depth; level < $to.depth; level++) {
+        if ($to.index(level) !== $to.node(level).childCount - 1) return false;
+    }
+    return true;
+}
+
 export function rewriteSelection(state, target, output) {
     const {doc} = state;
     if (!target || target.doc !== doc || typeof output !== "string" || !output.trim()) return null;
@@ -209,17 +241,44 @@ export function rewriteSelection(state, target, output) {
     if ([...output.trim()].length === 1) {
         return checkedReplace(state, from, to, new Slice(Fragment.from(state.schema.text(output.trim())), 0, 0));
     }
-    const parsed = parseResult(output);
+    let parsed = parseResult(output);
     if (!parsed) return null;
     const $from = doc.resolve(from), $to = doc.resolve(to);
-    const depth = $from.depth;
-    const sameContainer = depth > 0 && depth === $to.depth &&
-        ($from.sameParent($to) || $from.sharedDepth(to) === depth - 1);
-    if (sameContainer && $from.parentOffset === 0 &&
-        $to.parentOffset === $to.parent.content.size && !($from.sameParent($to) &&
-        $from.parent.type === state.schema.nodes.paragraph && parsed.childCount === 1 &&
-        parsed.firstChild.type === state.schema.nodes.paragraph)) {
-        const tr = checkedReplace(state, $from.before(depth), $to.after(depth), new Slice(parsed.content, 0, 0));
+    if ($from.sameParent($to) && $from.depth >= 2 &&
+        $from.node($from.depth - 1).type === state.schema.nodes.list_item &&
+        coversNodeText($from, $to, $from.depth) &&
+        parsed.childCount === 1 && isListNode(state.schema, parsed.firstChild) &&
+        parsed.firstChild.childCount === 1 && parsed.firstChild.firstChild.type === state.schema.nodes.list_item &&
+        parsed.firstChild.firstChild.childCount === 1 &&
+        parsed.firstChild.firstChild.firstChild.type === state.schema.nodes.paragraph &&
+        parsed.firstChild.firstChild.firstChild.content.size > 0) {
+        // Models often echo the list marker for a selected list item's text.
+        // Apply that answer to the item text instead of nesting a new list.
+        parsed = state.schema.nodes.doc.create(null, parsed.firstChild.firstChild.firstChild);
+    }
+    // Replace full blocks from the deepest fitting container first, so a list
+    // item or paragraph keeps its surrounding list/quote structure whenever
+    // the response fits there. Structural answers fall back to an ancestor
+    // only when the whole selected block is covered and the schema allows it.
+    const inlineSingleParagraph = $from.sameParent($to) && parsed.childCount === 1 &&
+        parsed.firstChild.type === state.schema.nodes.paragraph;
+    let onlyParagraphs = parsed.childCount > 0;
+    parsed.forEach(node => { if (node.type !== state.schema.nodes.paragraph) onlyParagraphs = false; });
+    for (let depth = Math.min($from.depth, $to.depth); depth >= 1; depth--) {
+        if (!coversNodeText($from, $to, depth)) continue;
+        // Keep a single selected block's container intact for inline answers:
+        // paragraph-only Markdown is joined inside that block by inlineReplacement.
+        if (depth < $from.depth && $from.sameParent($to) && onlyParagraphs) continue;
+        if (depth === $from.depth && inlineSingleParagraph) continue;
+        const parent = $from.node(depth - 1);
+        if (depth < $from.depth && !$from.sameParent($to) &&
+            $from.node(depth) !== $to.node(depth) && !isListNode(state.schema, parent)) continue;
+        // A list answer replaces the list items instead of nesting a new list
+        // inside the selected item; this must behave the same for the last item.
+        if (parent.type === state.schema.nodes.list_item && parsed.childCount === 1 &&
+            isListNode(state.schema, parsed.firstChild)) continue;
+        const tr = checkedReplace(state, $from.before(depth), $to.after(depth),
+            blockSlice(state.schema, parent, parsed));
         if (tr) return tr;
     }
     const slices = [];
@@ -267,6 +326,19 @@ export function resultTarget(doc, from, end) {
                 const selection = TextSelection.create(doc, from, end);
                 const next = selectionTarget({doc, selection});
                 if (next) return {...next, mode: "edit"};
+            }
+            if ($from.parent === $to.parent && isListNode(doc.type.schema, $from.parent)) {
+                let start = null, finish = null;
+                doc.nodesBetween(from, end, (node, pos) => {
+                    if (!node.isText) return;
+                    if (start === null) start = pos;
+                    finish = pos + node.text.length;
+                });
+                if (start !== null && finish > start) {
+                    const selection = TextSelection.create(doc, start, finish);
+                    const next = selectionTarget({doc, selection});
+                    if (next) return {...next, mode: "edit"};
+                }
             }
         } catch { /* Block-level ranges become a generation anchor below. */ }
     }
@@ -347,13 +419,13 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         update();
     }
 
-    function showPrompt(nextTarget) {
+    function showPrompt(nextTarget, {focus = true, scroll = true} = {}) {
         target = nextTarget;
         pending = null;
         message = "";
         messageError = false;
         button.setAttribute("aria-expanded", nextTarget.mode === "edit" ? "true" : "false");
-        prompt.open(nextTarget.mode, nextTarget.mode === "edit" ? nextTarget.text : "");
+        prompt.open(nextTarget.mode, nextTarget.mode === "edit" ? nextTarget.text : "", {focus, scroll});
         measure();
     }
 
@@ -488,7 +560,8 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
     }
 
     function close(forceRestore = false) {
-        const restore = forceRestore === true || panel.contains(page.activeElement) || isSheetView(win);
+        const mobile = isSheetView(win);
+        const restore = forceRestore === true || panel.contains(page.activeElement) || mobile;
         const cancel = running;
         ++generation;
         target = null;
@@ -497,7 +570,15 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         messageError = false;
         prompt.close();
         button.setAttribute("aria-expanded", "false");
-        if (restore) view.focus();
+        if (restore) {
+            // On touch layouts the document selection is already restored in
+            // ProseMirror state; focusing the editor would summon the keyboard.
+            if (mobile) {
+                if (page.activeElement && page.activeElement !== page.body) page.activeElement.blur?.();
+            } else {
+                view.focus();
+            }
+        }
         if (cancel) void service.cancel?.();
         measure();
     }
@@ -609,7 +690,7 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
         }
     });
     let modelKey;
-    service.subscribe(state => {
+    const unsubscribeService = service.subscribe(state => {
         const key = state.ready ? state.active : null;
         if (modelKey !== key) {
             modelKey = key;
@@ -617,7 +698,9 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
             if (state.ready && pending && !running) {
                 const action = pending;
                 pending = null;
-                showPrompt(action.target);
+                // Finishing a pending model load opens the ready chat without
+                // pulling the caret out of the article or scrolling the page.
+                showPrompt(action.target, {focus: false, scroll: false});
                 return;
             }
             measure();
@@ -673,6 +756,10 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
                 return;
             }
             requestAction(next);
+        },
+        destroy() {
+            prompt.destroy();
+            try { unsubscribeService?.(); } catch { /* The service may already be gone. */ }
         },
     };
 }

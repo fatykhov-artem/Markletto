@@ -10,11 +10,17 @@ import {mountImageUploads} from "./images.mjs";
 import {mountLocalAI} from "./ai/model-ui.mjs";
 import {aiResultHighlight, mountSelectionEdit} from "./ai/selection-edit.mjs";
 import {keepCaretVisible, mountMobileViewport} from "./mobile.mjs";
+import {applyShortcutTooltips, createShortcutHandlers, isMacPlatform, mountEditorShortcuts} from "./shortcuts.mjs";
 import {applyHistoryTransaction} from "./undo-history.mjs";
 
 const mount = document.getElementById("visual-editor");
 const localAI = mountLocalAI(document);
 const mobileViewport = mountMobileViewport(document);
+document.addEventListener("pagehide", event => {
+    // A bfcache-preserved document keeps its editor and listeners alive.
+    if (event?.persisted === true) return;
+    mobileViewport.destroy?.();
+});
 
 if (mount) {
     const shell = mount.parentElement;
@@ -94,12 +100,23 @@ if (mount) {
             view.updateState(view.state);
         }, uploads.openSelected, at => openAIGenerate(at));
         const toolbar = shell.querySelector("#editor-format-toolbar");
-        updateFormatting = mountFormatting(view, toolbar, promptPanel);
+        const formatting = mountFormatting(view, toolbar, promptPanel);
+        updateFormatting = formatting.update;
+        let aiControls = null;
         if (promptPanel) {
-            const ai = mountSelectionEdit(view, toolbar, promptPanel, localAI);
-            updateAIEdit = ai.update;
-            openAIGenerate = ai.openGenerate;
+            aiControls = mountSelectionEdit(view, toolbar, promptPanel, localAI);
+            updateAIEdit = aiControls.update;
+            openAIGenerate = aiControls.openGenerate;
         }
+        const win = document.defaultView;
+        const mac = isMacPlatform(win);
+        mountEditorShortcuts({
+            view, page: document, win, mac, panel: promptPanel,
+            handlers: createShortcutHandlers({
+                formatting, ai: aiControls ? () => aiControls.openPanel() : null,
+            }),
+        });
+        applyShortcutTooltips(document, {mac, aiEnabled: Boolean(aiControls)});
         updateControls();
         value.value = toMarkdown(doc);
         updateCodeSettings();

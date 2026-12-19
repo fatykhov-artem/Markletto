@@ -167,6 +167,56 @@ function codeDelimiter(text, open) {
     return open ? fence + " " : " " + fence;
 }
 
+function hasMark(node, name) {
+    return !!node?.marks?.some(mark => mark.type.name === name);
+}
+
+function contiguousMarkRun(parent, name, near) {
+    if (!parent.childCount) return null;
+    let index = Math.max(0, Math.min(parent.childCount - 1, near));
+    if (!hasMark(parent.child(index), name) && index > 0 && hasMark(parent.child(index - 1), name)) index--;
+    if (!hasMark(parent.child(index), name)) return null;
+    let start = index;
+    let end = index + 1;
+    while (start > 0 && hasMark(parent.child(start - 1), name)) start--;
+    while (end < parent.childCount && hasMark(parent.child(end), name)) end++;
+    return {start, end};
+}
+
+let emMode = "stars";
+let emCrossingSeen = false;
+
+function emRunInfo(parent, index) {
+    const em = contiguousMarkRun(parent, "em", index);
+    if (!em) return null;
+    let crossing = false;
+    let crossingAtStart = false;
+    let crossingAtEnd = false;
+    for (let i = 0; i < parent.childCount;) {
+        if (!hasMark(parent.child(i), "strong")) { i++; continue; }
+        const start = i;
+        while (i < parent.childCount && hasMark(parent.child(i), "strong")) i++;
+        const end = i;
+        const overlaps = start < em.end && end > em.start;
+        const containsEm = start <= em.start && end >= em.end;
+        const containedInEm = em.start <= start && em.end >= end;
+        if (!overlaps || containsEm || containedInEm) continue;
+        crossing = true;
+        if (start < em.start && end > em.start && end < em.end) crossingAtStart = true;
+        if (start > em.start && start < em.end && end > em.end) crossingAtEnd = true;
+    }
+    return {...em, crossing, crossingAtStart, crossingAtEnd};
+}
+
+function emDelimiter(parent, index) {
+    const info = emRunInfo(parent, index);
+    if (!info || !info.crossing) return "*";
+    emCrossingSeen = true;
+    if (emMode === "underscores") return "_";
+    if (emMode === "smart") return info.crossingAtEnd && !info.crossingAtStart ? "_" : "*";
+    return "*";
+}
+
 const serializer = new MarkdownSerializer({
     ...baseNodes,
     bullet_list: (state, node, parent, index) => renderList(state, node, parent, index, "*-", null),
@@ -226,6 +276,12 @@ const serializer = new MarkdownSerializer({
     },
 }, {
     ...baseMarks,
+    em: {
+        open: (_, _mark, parent, index) => emDelimiter(parent, index),
+        close: (_, _mark, parent, index) => emDelimiter(parent, index - 1),
+        mixable: true,
+        expelEnclosingWhitespace: true,
+    },
     literal: {open: "", close: "", mixable: true},
     strike: {open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true},
     underline: {open: "<u>", close: "</u>", mixable: true, expelEnclosingWhitespace: true},
@@ -256,7 +312,31 @@ function persistable(doc) {
     return doc.copy(Fragment.fromArray(blocks));
 }
 
-export const serializeMarkdown = doc => serializer.serialize(persistable(doc));
+function roundTripPreserves(content, markdown) {
+    const target = canonicalDisplay(persistable(content));
+    const reopened = canonicalDisplay(persistable(parseMarkdown(markdown)));
+    return canonicalMarks(target).eq(canonicalMarks(reopened));
+}
+
+function serializePersisted(content) {
+    let fallback = "";
+    for (const mode of ["stars", "underscores", "smart"]) {
+        const previous = emMode;
+        emMode = mode;
+        emCrossingSeen = false;
+        let markdown;
+        try {
+            markdown = serializer.serialize(content);
+        } finally {
+            emMode = previous;
+        }
+        if (!fallback) fallback = markdown;
+        if (!emCrossingSeen || roundTripPreserves(content, markdown)) return markdown;
+    }
+    return fallback;
+}
+
+export const serializeMarkdown = doc => serializePersisted(persistable(doc));
 
 function canonicalMarks(node) {
     if (node.isLeaf) return node;
@@ -277,7 +357,7 @@ function canonicalMarks(node) {
 
 export function markdownPreservesDocument(doc) {
     const persisted = canonicalDisplay(persistable(doc));
-    const reopened = canonicalDisplay(persistable(parseMarkdown(serializer.serialize(persistable(doc)))));
+    const reopened = canonicalDisplay(persistable(parseMarkdown(serializeMarkdown(doc))));
     return canonicalMarks(persisted).eq(canonicalMarks(reopened));
 }
 
@@ -290,6 +370,6 @@ export function openMarkdown(source) {
     return {doc, toMarkdown: current => {
         const content = persistable(current);
         const unchanged = canonicalDisplay(content).eq(canonicalDisplay(initial));
-        return unchanged ? source : serializer.serialize(content);
+        return unchanged ? source : serializePersisted(content);
     }};
 }

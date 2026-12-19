@@ -270,6 +270,99 @@ test("Generate rejects empty, image and non-top-level output without changing th
     assert.equal(ai.toMarkdown(ai.state.doc), "Keep me.");
 });
 
+test("Edit applies a numbered-list response to a selected list item and preserves its list", async () => {
+    const source = "1. Find sum\n2. Keep\n3. Last";
+    for (const answer of ["4", "1. 4", "- 4"]) {
+        const ai = await setup(source, 3, 11);
+        const tr = ai.rewriteSelection(ai.state, ai.selectionTarget(ai.state), answer);
+        assert.equal(ai.toMarkdown(tr.doc), "1. 4\n2. Keep\n3. Last", answer);
+    }
+});
+
+test("Edit rewrites selected list items with Markdown lists and paragraphs without touching neighbors", async () => {
+    const source = "1. First\n2. Second\n3. Last";
+    for (const answer of ["1. One\n2. Two", "- One\n- Two", "One\n\nTwo"]) {
+        const ai = await setup(source, 3, 18);
+        const tr = ai.rewriteSelection(ai.state, ai.selectionTarget(ai.state), answer);
+        assert.equal(ai.toMarkdown(tr.doc), "1. One\n2. Two\n3. Last", answer);
+    }
+    const bullet = await setup("- One\n- Two\n- Three", 3, 13);
+    const tr = bullet.rewriteSelection(bullet.state, bullet.selectionTarget(bullet.state), "- Uno\n- Dos");
+    assert.equal(bullet.toMarkdown(tr.doc), "* Uno\n* Dos\n* Three");
+});
+
+test("Edit maps multi-paragraph answers to sibling items in loose lists", async () => {
+    for (const [source, from, to, expected] of [
+        ["1. First\n\n2. Second\n\n3. Last", 3, 18, "1. One\n\n2. Two\n\n3. Last"],
+        ["- First\n\n- Second\n\n- Last", 3, 18, "* One\n\n* Two\n\n* Last"],
+    ]) {
+        const ai = await setup(source, from, to);
+        const tr = ai.rewriteSelection(ai.state, ai.selectionTarget(ai.state), "One\n\nTwo");
+        assert.equal(ai.toMarkdown(tr.doc), expected);
+    }
+});
+
+test("Edit preserves blockquote wrappers when rewriting adjacent quotes", async () => {
+    const ai = await setup("> First\n\n> Second\n\nKeep", 2, 17);
+    const tr = ai.rewriteSelection(ai.state, ai.selectionTarget(ai.state), "One\n\nTwo");
+    assert.equal(ai.toMarkdown(tr.doc), "> One\n>\n> Two\n\nKeep");
+});
+
+test("Edit expands a selected list item into sibling list items at any position and keeps it editable", async () => {
+    for (const [source, from, to, answer, expected, context] of [
+        ["1. First\n2. Last", 3, 8, "1. One\n2. Two", "1. One\n2. Two\n3. Last", "1. One\n2. Two"],
+        ["1. First\n2. Last", 12, 16, "1. One\n2. Two", "1. First\n2. One\n3. Two", "1. One\n2. Two"],
+        ["1. First\n2. Last", 12, 16, "- One\n- Two", "1. First\n2. One\n3. Two", "1. One\n2. Two"],
+        ["- First\n- Last", 3, 8, "- Uno\n- Dos", "* Uno\n* Dos\n* Last", "* Uno\n* Dos"],
+        ["- First\n- Last", 12, 16, "- Uno\n- Dos", "* First\n* Uno\n* Dos", "* Uno\n* Dos"],
+    ]) {
+        const ai = await setup(source, from, to);
+        const tr = ai.rewriteSelection(ai.state, ai.selectionTarget(ai.state), answer);
+        assert.equal(ai.toMarkdown(tr.doc), expected, answer);
+        let start = 0, end = 0;
+        tr.mapping.maps[0].forEach((_a, _b, nextStart, nextEnd) => { start = nextStart; end = nextEnd; });
+        const next = ai.resultTarget(tr.doc, start, end);
+        assert.equal(next.mode, "edit", expected);
+        assert.equal(next.text, context, expected);
+    }
+});
+
+test("Edit keeps headings and list items while applying multi-line and Markdown answers", async () => {
+    const heading = await setup("# Heading\n\nBody", 1, 8);
+    assert.equal(heading.toMarkdown(
+        heading.rewriteSelection(heading.state, heading.selectionTarget(heading.state), "New heading").doc),
+    "# New heading\n\nBody");
+    assert.equal(heading.toMarkdown(
+        heading.rewriteSelection(heading.state, heading.selectionTarget(heading.state), "## Another").doc),
+    "## Another\n\nBody");
+    const list = await setup("1. Find sum\n2. Keep", 3, 11);
+    assert.equal(list.toMarkdown(
+        list.rewriteSelection(list.state, list.selectionTarget(list.state), "Answer:\n\n4").doc),
+    "1. Answer:\\\n   4\n2. Keep");
+});
+
+test("Edit turns several whole text blocks into Markdown blocks as one undo step", async () => {
+    const ai = await setup("Old one\n\nOld two\n\nKeep", 1, 17);
+    let {state} = ai;
+    const apply = change => { state = state.apply(change); };
+    const tr = ai.rewriteSelection(state, ai.selectionTarget(state), "## New\n\n- item");
+    ai.dispatchBlockChange({get state() { return state; }, dispatch: apply}, tr);
+    assert.equal(ai.toMarkdown(state.doc), "## New\n\n* item\n\nKeep");
+    assert.equal(ai.undo(state, apply), true);
+    assert.equal(ai.toMarkdown(state.doc), "Old one\n\nOld two\n\nKeep");
+    assert.equal(ai.redo(state, apply), true);
+    assert.equal(ai.toMarkdown(state.doc), "## New\n\n* item\n\nKeep");
+});
+
+test("Edit keeps an unselected inline image when the selected text receives multiple blocks", async () => {
+    const ai = await setup("![alt](https://example.com/image.png) tail text", 3, 7);
+    const target = ai.selectionTarget(ai.state);
+    assert.equal(target.text, "tail");
+    const tr = ai.rewriteSelection(ai.state, target, "New one\n\nNew two");
+    assert.equal(ai.toMarkdown(tr.doc), "![alt](<https://example.com/image.png>) New one\\\nNew two text");
+    assert.equal(ai.rewriteSelection(ai.state, target, "## New"), null);
+});
+
 test("Edit turns a fully selected paragraph in a quote into a heading without changing neighbors", async () => {
     const ai = await setup("> old\n\nKeep me.", 2, 5);
     let {state} = ai;

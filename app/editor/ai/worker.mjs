@@ -9,6 +9,7 @@ import {
 import {finalModelText} from "./model-answer.mjs";
 import {measureContext, thinkingOptions} from "./webllm-context.mjs";
 
+const WEBLLM_VERSION = "0.2.89";
 const appConfig = {
     cacheBackend: "cache",
     model_list: models.map(model => {
@@ -20,18 +21,109 @@ const appConfig = {
 let active = null;
 let busy = false;
 let cancelled = false;
+let loadAborted = false;
+let loadDeviceLost = false;
+let loadState = null;
 class LocalEngine extends MLCEngine {
+    async reload(...args) {
+        // MLCEngine.reload() starts with unload(). That internal call is part
+        // of a normal load and must not look like a cancelled/device-lost load.
+        this.internalUnloadPending = true;
+        try {
+            return await super.reload(...args);
+        } finally {
+            this.internalUnloadPending = false;
+        }
+    }
     async unload() {
+        if (this.internalUnloadPending) {
+            this.internalUnloadPending = false;
+            await super.unload();
+            return;
+        }
         // WebLLM 0.2.89 calls unload() itself when the device is lost.
         // Requested unloads clear `active` before calling this method.
         if (active) {
             active = null;
-            self.postMessage({type: "fatal", value: "gpu"});
+            self.postMessage({type: "fatal", value: "gpu-lost"});
+        } else if (loadState) {
+            // reload() catches AbortError internally and resolves successfully.
+            // Remember that an active load was interrupted so it cannot become Ready.
+            loadAborted = true;
+            loadDeviceLost = true;
         }
         await super.unload();
     }
 }
 const engine = new LocalEngine({appConfig, logLevel: "WARN"});
+
+const now = () => (typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now() : Date.now());
+
+function errorText(error) {
+    if (error === null || error === undefined) return "";
+    if (typeof error === "string") return error;
+    return [
+        error.name, error.message,
+        error.cause?.name, error.cause?.message,
+    ].filter(Boolean).join(" ");
+}
+
+function classifyLoadError(error, stage) {
+    const name = String(error?.name || "").toLowerCase();
+    const text = errorText(error);
+    if (name === "integrityerror") return "integrity";
+    if (name === "contextwindowsizeexceedederror") return "overflow";
+    if (name === "aborterror" || /\babort(?:ed)?\b/.test(text.toLowerCase())) return "cancelled";
+    if (/quotaexceedederror|quota exceeded|exceeded the quota|storage quota|disk quota/i.test(text)) return "storage";
+    if (/networkerror|network error|network changed|failed to fetch|fetch failed|load failed|err_network|net::err_|internet disconnected/i.test(text)) {
+        return "network";
+    }
+    if (/devicelosterror|device was lost|device\s+lost|devicelost/i.test(text)) return "gpu-lost";
+    if (/outofmemory|out of memory|\boom\b|insufficient memory|device.*memory|memory.*exceeded|allocation failed/i.test(text)) {
+        return "gpu-oom";
+    }
+    if (/webgpunotavailable|webgpujsnotfound|webgpu.*not available|webgpu.*not supported|shaderf16|featuresupport/i.test(text)) {
+        return "init";
+    }
+    if (/modelnotfound|configvalueerror|unsupportedtokenizerfiles|artifactmanifesterror|missingmodelwasm|invalid model|validation error/i.test(text)) {
+        return "init";
+    }
+    if (/cachestorage|\bcache\.add\b|\bcache\b|cannot fetch/i.test(text)) return "cache";
+    if (stage === "initializing") return "init";
+    return "unknown";
+}
+
+function classifyOperationError(error) {
+    if (error?.name === "ContextWindowSizeExceededError") return "overflow";
+    if (error?.name === "QuotaExceededError") return "storage";
+    if (/devicelost|outofmemory|insufficient memory|devicelimit/i.test(errorText(error))) return "gpu";
+    return undefined;
+}
+
+function diagnostic(error, code) {
+    const state = loadState || {};
+    const source = error instanceof Error ? error : null;
+    const message = source?.message ?? (typeof error === "string" ? error : "");
+    return {
+        modelId: state.modelId ?? null,
+        webllmVersion: WEBLLM_VERSION,
+        stage: state.stage ?? null,
+        lastProgress: state.lastProgress ?? null,
+        durationMs: state.startedAt === undefined ? null : Math.max(0, Math.round(now() - state.startedAt)),
+        errorCode: code ?? "unknown",
+        exception: {
+            name: source?.name || (error === undefined || error === null ? "UnknownError" : typeof error),
+            message: String(message).slice(0, 500),
+        },
+        workerState: {
+            busy,
+            active: active?.id ?? null,
+            cancelled,
+            aborted: loadAborted,
+        },
+    };
+}
 
 async function deleteCachedUrls(scope, urls) {
     if (!self.caches || !urls.length) return;
@@ -46,7 +138,8 @@ async function deleteCachedUrls(scope, urls) {
 
 self.addEventListener("message", async ({data}) => {
     const {id, type, args} = data;
-    const send = (type, value) => self.postMessage({id, type, value});
+    const send = (messageType, value, meta) => self.postMessage(
+        meta === undefined ? {id, type: messageType, value} : {id, type: messageType, value, meta});
     // An interrupt must reach a running generation, so it bypasses the busy queue.
     if (type === "interrupt") {
         cancelled = true;
@@ -66,6 +159,7 @@ self.addEventListener("message", async ({data}) => {
     cancelled = false;
     let value;
     let success = false;
+    let meta;
     try {
         if (type === "load") {
             const [model] = args;
@@ -73,15 +167,47 @@ self.addEventListener("message", async ({data}) => {
             // TVM 0.28.0-dev2 reports cache preparation progress, then resets
             // it when loading the prepared tensors onto WebGPU.
             const cached = await hasCachedModel(self.caches, model).catch(() => false);
-            send("progress", {phase: cached ? "initializing" : "downloading"});
-            engine.setInitProgressCallback(({progress, text}) => {
+            loadAborted = false;
+            loadDeviceLost = false;
+            loadState = {
+                modelId: model, stage: cached ? "initializing" : "downloading",
+                lastProgress: null, startedAt: now(),
+            };
+            send("progress", {phase: loadState.stage});
+            engine.setInitProgressCallback(({progress, text = ""}) => {
                 if (text.startsWith("Fetching param cache[")) {
+                    loadState.stage = "downloading";
+                    loadState.lastProgress = Number.isFinite(progress) ? progress : null;
                     send("progress", {phase: "downloading", progress});
-                } else if (text.startsWith("Loading model from cache[") || text.startsWith("Finish loading on ")) {
+                } else if (text.startsWith("Loading model from cache[") ||
+                    text.startsWith("Loading GPU shader modules[") || text.startsWith("Finish loading on ")) {
+                    loadState.stage = "initializing";
+                    loadState.lastProgress = Number.isFinite(progress) ? progress : null;
                     send("progress", {phase: "initializing"});
+                } else if (text.startsWith("Start to fetch params")) {
+                    loadState.lastProgress = Number.isFinite(progress) ? progress : loadState.lastProgress;
+                    send("progress", {
+                        phase: loadState.stage,
+                        ...(loadState.stage === "downloading" ? {progress} : {}),
+                    });
                 }
             });
             await engine.reload(model);
+            if (loadDeviceLost) {
+                const error = new Error("The WebGPU device was lost while loading the model.");
+                error.name = "DeviceLostError";
+                throw error;
+            }
+            if (loadAborted) {
+                const error = new Error("The model load was cancelled.");
+                error.name = "AbortError";
+                throw error;
+            }
+            // reload() catches AbortError internally, so verify that the
+            // pipeline really exists before marking the model Ready.
+            if (typeof engine.getLLMStates === "function") {
+                engine.getLLMStates("Markletto model load", model);
+            }
             active = models.find(item => item.id === model);
         } else if (type === "unload") {
             active = null;
@@ -191,20 +317,29 @@ self.addEventListener("message", async ({data}) => {
         success = true;
     } catch (error) {
         // Detailed errors contain artifact URLs; expose only a category to UI.
-        if (cancelled && type !== "load") {
+        if (type === "load") {
+            active = null;
+            if (error?.name === "IntegrityError") {
+                const removed = await evictRejectedArtifact(self.caches, args[0], error.url).catch(() => false);
+                value = removed ? "integrity" : "cache";
+            } else {
+                value = classifyLoadError(error, loadState?.stage ?? null);
+            }
+            meta = diagnostic(error, value);
+        } else if (cancelled && type !== "load") {
             value = "cancelled";
-        } else if (type === "load" && error?.name === "IntegrityError") {
-            const removed = await evictRejectedArtifact(self.caches, args[0], error.url).catch(() => false);
-            value = removed ? "integrity" : "worker";
         } else if (error?.name === "ContextWindowSizeExceededError") {
             value = "overflow";
         } else if (error?.name === "QuotaExceededError") {
             value = "storage";
-        } else if (/devicelost|outofmemory|insufficient memory|devicelimit/i.test(error?.name + " " + error?.message)) {
-            value = "gpu";
+        } else {
+            value = classifyOperationError(error);
         }
     } finally {
         busy = false;
-        send(success ? "result" : "error", value);
+        loadState = null;
+        loadAborted = false;
+        loadDeviceLost = false;
+        send(success ? "result" : "error", value, meta);
     }
 });

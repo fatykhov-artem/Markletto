@@ -8,6 +8,7 @@ import {parseMarkdown, schema} from "./markdown.mjs";
 import {normalizeCodeLanguage, paramsForLanguage} from "./code-block.mjs";
 import {continuationPlugin} from "./continuation.mjs";
 import {deleteImageBlock} from "./images.mjs";
+import {isMacPlatform, isPlainPasteShortcut} from "./shortcuts.mjs";
 import {createHistoryPlugin, historyShortcutPlugin, historyTrackerPlugin} from "./undo-history.mjs";
 
 const {paragraph, heading, blockquote, bullet_list, ordered_list, list_item, horizontal_rule, hard_break} = schema.nodes;
@@ -173,12 +174,18 @@ function plainDocument(doc) {
     return plain;
 }
 
-export function pasteMarkdown(view, input) {
+export function pasteMarkdown(view, input, options = {}) {
     if (!input || input.length > MAX_SOURCE) return false;
     const {state} = view;
     const text = input.replace(/\r\n?/g, "\n").replace(/\u0000/g, "\uFFFD");
     if (state.selection.$from.parent.type.spec.code) {
         view.dispatch(closeHistory(state.tr.insertText(text)));
+        view.dispatch(closeHistory(view.state.tr));
+        return true;
+    }
+    if (options?.plain === true) {
+        const literalSlice = new Slice(Fragment.from(paragraph.create(null, plainContent(text))), 1, 1);
+        view.dispatch(closeHistory(state.tr.replaceSelection(literalSlice)));
         view.dispatch(closeHistory(view.state.tr));
         return true;
     }
@@ -253,28 +260,51 @@ export const fenceEnter = (state, dispatch, view) => {
     return true;
 };
 
-const markdownInput = new Plugin({
-    props: {
-        handleTextInput: typeMarkdown,
-        handleDOMEvents: {
-            paste(view, event) {
-                if (view.composing) return false;
-                event.preventDefault();
-                pasteMarkdown(view, event.clipboardData?.getData("text/plain"));
-                return true;
+function createMarkdownInput() {
+    let plainPastePending = false;
+    let plainPasteTimer = null;
+    const resetPlainPaste = () => {
+        plainPastePending = false;
+        if (plainPasteTimer !== null) {
+            clearTimeout(plainPasteTimer);
+            plainPasteTimer = null;
+        }
+    };
+    return new Plugin({
+        props: {
+            handleTextInput: typeMarkdown,
+            handleDOMEvents: {
+                keydown(view, event) {
+                    if (event.defaultPrevented || event.isComposing) return false;
+                    const win = view.dom?.ownerDocument?.defaultView;
+                    if (!isPlainPasteShortcut(event, {mac: isMacPlatform(win)})) return false;
+                    plainPastePending = true;
+                    if (plainPasteTimer !== null) clearTimeout(plainPasteTimer);
+                    plainPasteTimer = setTimeout(resetPlainPaste, 1500);
+                    plainPasteTimer?.unref?.();
+                    return false;
+                },
+                paste(view, event) {
+                    if (view.composing) return false;
+                    event.preventDefault();
+                    const plainPaste = plainPastePending || event.shiftKey === true;
+                    resetPlainPaste();
+                    pasteMarkdown(view, event.clipboardData?.getData("text/plain"), {plain: plainPaste});
+                    return true;
+                },
+                drop(_view, event) {
+                    event.preventDefault();
+                    return true;
+                },
             },
-            drop(_view, event) {
+            handleClick(_view, _pos, event) {
+                if (!event.target.closest?.("a")) return false;
                 event.preventDefault();
                 return true;
             },
         },
-        handleClick(_view, _pos, event) {
-            if (!event.target.closest?.("a")) return false;
-            event.preventDefault();
-            return true;
-        },
-    },
-});
+    });
+}
 
 export function createEditorState(doc) {
     return EditorState.create({doc, plugins: [
@@ -282,7 +312,7 @@ export function createEditorState(doc) {
         createHistoryPlugin(),
         continuationPlugin(),
         historyTrackerPlugin(),
-        markdownInput,
+        createMarkdownInput(),
         keymap({
             Backspace: deleteImageBlock, Delete: deleteImageBlock,
             Enter: chainCommands(fenceEnter, newlineInCode, createParagraphNear, splitListItem(list_item), liftEmptyBlock, splitBlock),

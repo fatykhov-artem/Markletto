@@ -6,23 +6,31 @@ test("Ask AI panel describes model lifecycle states for visual status and progre
     const base = {selected: "Qwen2.5-0.5B-Instruct-q4f32_1-MLC", active: null, ready: false, progress: null, error: null};
     assert.deepEqual(describeModelState({...base, ready: true, phase: "ready", active: base.selected}), {
         visual: "ready", name: "Qwen2.5 0.5B Instruct", status: "ready", statusText: "",
-        notice: "", progress: null, error: false,
+        notice: "", progress: null, indeterminate: false, error: false,
     });
     assert.deepEqual(describeModelState({...base, phase: "downloading", progress: 0.64}), {
         visual: "loading", name: "Qwen2.5 0.5B Instruct", status: "loading", statusText: "Loading · 64%",
-        notice: "Loading model… 64%", progress: 64, error: false,
+        notice: "Loading model… 64%", progress: 64, indeterminate: false, error: false,
+    });
+    assert.deepEqual(describeModelState({...base, phase: "downloading", progress: null}), {
+        visual: "loading", name: "Qwen2.5 0.5B Instruct", status: "loading", statusText: "Loading",
+        notice: "Loading model…", progress: null, indeterminate: true, error: false,
     });
     assert.deepEqual(describeModelState({...base, phase: "initializing"}), {
         visual: "installing", name: "Qwen2.5 0.5B Instruct", status: "installing", statusText: "Installing",
-        notice: "Installing model…", progress: 100, error: false,
+        notice: "Installing model…", progress: null, indeterminate: true, error: false,
+    });
+    assert.deepEqual(describeModelState({...base, phase: "initializing"}, {downloadObserved: true}), {
+        visual: "installing", name: "Qwen2.5 0.5B Instruct", status: "installing", statusText: "Installing",
+        notice: "Installing model…", progress: 100, indeterminate: false, error: false,
     });
     assert.deepEqual(describeModelState({...base, phase: "error", error: "No compatible GPU."}), {
         visual: "error", name: "Qwen2.5 0.5B Instruct", status: "error", statusText: "Unavailable",
-        notice: "No compatible GPU.", progress: null, error: true,
+        notice: "No compatible GPU.", progress: null, indeterminate: false, error: true,
     });
     assert.deepEqual(describeModelState({...base, phase: "idle"}), {
         visual: "no-model", name: "Qwen2.5 0.5B Instruct", status: "idle", statusText: "",
-        notice: "", progress: null, error: false,
+        notice: "", progress: null, indeterminate: false, error: false,
     });
     assert.equal(describeModelState({
         ...base, phase: "installing", active: "Qwen2.5-1.5B-Instruct-q4f32_1-MLC",

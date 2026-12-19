@@ -1,6 +1,7 @@
 import {isSheetView, SHEET_QUERY, trapFocus} from "../mobile.mjs";
 import {modelTags, orderedModels} from "./catalog.mjs";
 import {normalizeHistory} from "./history.mjs";
+import {createProgressAnimator, progressPercent, REDUCED_MOTION_QUERY} from "./progress.mjs";
 import {bytesLabel, freeSpaceValue, modelSpaceWarning, storageFreeBytes} from "./storage.mjs";
 
 export const PANEL_HEIGHT_KEY = "markletto.ai.panel-height";
@@ -30,38 +31,43 @@ export function clampPanelHeight(value, viewportHeight, minimum = 0) {
     return Math.max(lower, Math.min(max, wanted));
 }
 
-export function describeModelState(state) {
+export function describeModelState(state, {downloadObserved = false} = {}) {
     if (!state) return {
         visual: "no-model", name: "No model selected", status: "idle",
-        statusText: "", notice: "", progress: null, error: false,
+        statusText: "", notice: "", progress: null, indeterminate: false, error: false,
     };
     const preferred = state.ready ? (state.active || state.selected) : (state.selected || state.active);
     const model = orderedModels.find(item => item.id === preferred);
     const name = model?.name || preferred || "No model selected";
     if (state.ready) return {
         visual: "ready", name, status: "ready", statusText: "", notice: "",
-        progress: null, error: false,
+        progress: null, indeterminate: false, error: false,
     };
     if (state.phase === "downloading") {
-        const percent = Number.isFinite(state.progress)
-            ? Math.max(0, Math.min(100, Math.floor(state.progress * 100))) : 0;
+        const percent = progressPercent(state.progress);
+        if (percent === null) return {
+            visual: "loading", name, status: "loading", statusText: "Loading",
+            notice: "Loading model…", progress: null, indeterminate: true, error: false,
+        };
         return {
             visual: "loading", name, status: "loading", statusText: `Loading · ${percent}%`,
-            notice: `Loading model… ${percent}%`, progress: percent, error: false,
+            notice: `Loading model… ${percent}%`, progress: percent, indeterminate: false, error: false,
         };
     }
     if (state.phase === "initializing") return {
         visual: "installing", name, status: "installing", statusText: "Installing",
-        notice: "Installing model…", progress: 100, error: false,
+        notice: "Installing model…",
+        progress: downloadObserved ? 100 : null,
+        indeterminate: !downloadObserved, error: false,
     };
     if (state.phase === "error") return {
         visual: "error", name, status: "error", statusText: "Unavailable",
         notice: state.error || "Model loading failed. Choose a model to try again.",
-        progress: null, error: true,
+        progress: null, indeterminate: false, error: true,
     };
     return {
         visual: "no-model", name, status: "idle", statusText: "", notice: "",
-        progress: null, error: false,
+        progress: null, indeterminate: false, error: false,
     };
 }
 
@@ -140,6 +146,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     let localIds = new Set();
     let unknownIds = new Set();
     let freeBytes = null;
+    const STORAGE_RETRY_DELAYS = [250, 1000];
     let storageRequest = 0;
     let pendingDelete = null;
     let deleting = false;
@@ -149,11 +156,40 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     let cachePending = false;
     let changingModel = false;
     let downloadObserved = false;
+    let installConfirmed = false;
     let entries = [];
     const scroller = historyScroll;
     let resizeHeight = readStoredHeight();
     let drag = null;
     let layoutMinimum = 200;
+    let currentAttempt = Number.isFinite(modelState?.attempt) ? modelState.attempt : null;
+    let progressMode = "hidden";
+    let progressOperation = false;
+    let suppressAutoFocus = false;
+    let destroyed = false;
+    let unsubscribeService = null;
+    const prefersReducedMotion = () => {
+        try { return !!win?.matchMedia?.(REDUCED_MOTION_QUERY)?.matches; }
+        catch { return false; }
+    };
+    const progressAnimator = createProgressAnimator({
+        requestFrame: typeof win?.requestAnimationFrame === "function"
+            ? callback => win.requestAnimationFrame(callback) : undefined,
+        cancelFrame: typeof win?.cancelAnimationFrame === "function"
+            ? handle => win.cancelAnimationFrame(handle) : undefined,
+        now: () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now()),
+        reducedMotion: prefersReducedMotion,
+        onChange: frame => applyProgressFrame(frame),
+    });
+    let reducedMotionMedia = null;
+    const onReducedMotionChange = event => {
+        if (!event?.matches) return;
+        progressAnimator.snap();
+    };
+    try {
+        reducedMotionMedia = win?.matchMedia?.(REDUCED_MOTION_QUERY) || null;
+        reducedMotionMedia?.addEventListener?.("change", onReducedMotionChange);
+    } catch { /* Media query support is optional in tests and older browsers. */ }
 
     function readStoredHeight() {
         try {
@@ -253,6 +289,14 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }
 
     function applyPanelHeight() {
+        if (isSheet()) {
+            // Mobile panel geometry is defined only by the visible browser area.
+            panel.dataset.resized = "false";
+            panel.style.removeProperty?.("--ai-panel-height");
+            panel.style.removeProperty?.("--ai-panel-min-height");
+            updateReserve();
+            return;
+        }
         const hasHeight = Number.isFinite(resizeHeight) && resizeHeight > 0;
         panel.dataset.resized = String(hasHeight);
         const chatActive = !panel.hidden && computeView().readyView;
@@ -278,6 +322,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }
 
     function persistPanelHeight() {
+        if (isSheet()) return;
         if (!Number.isFinite(resizeHeight) || resizeHeight <= 0) return;
         try { win?.localStorage?.setItem?.(PANEL_HEIGHT_KEY, String(Math.round(resizeHeight))); }
         catch { /* Storage restrictions must not affect resizing. */ }
@@ -312,9 +357,13 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }
 
     function updateReserve() {
+        if (destroyed) return;
         const root = page.documentElement;
         if (!root?.style?.setProperty) return;
-        if (panel.hidden) { root.style.setProperty("--ai-panel-reserve", "0px"); return; }
+        if (panel.hidden || isSheet()) {
+            root.style.setProperty("--ai-panel-reserve", "0px");
+            return;
+        }
         const rect = panel.getBoundingClientRect?.();
         const height = Number.isFinite(rect?.height) && rect.height > 0 ? rect.height :
             (Number.isFinite(panel.offsetHeight) ? panel.offsetHeight : 0);
@@ -496,6 +545,82 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (node && node.textContent !== value) node.textContent = value;
     }
 
+    function applyProgressFrame(frame) {
+        if (destroyed || progressMode !== "determinate") return;
+        const pct = Math.max(0, Math.min(100, Math.round(frame.percent)));
+        if (percent) {
+            percent.hidden = false;
+            setText(percent, `${pct}%`);
+        }
+        if (!progress) return;
+        progress.hidden = false;
+        progress.setAttribute("aria-valuenow", String(pct));
+        progress.removeAttribute("aria-busy");
+        progress.classList?.remove?.("is-indeterminate");
+        progress.style?.setProperty?.("--progress", `${pct}%`);
+        progress.classList?.toggle?.("is-active", !!frame.settled && progressOperation);
+    }
+
+    function hideProgressAnimation() {
+        progressMode = "hidden";
+        progressOperation = false;
+        progressAnimator.stop();
+        if (progress) {
+            progress.hidden = true;
+            progress.classList?.remove?.("is-active", "is-indeterminate");
+            progress.removeAttribute("aria-valuenow");
+            progress.removeAttribute("aria-busy");
+            progress.style?.removeProperty?.("--progress");
+        }
+    }
+
+    function pauseProgressAnimation() {
+        progressAnimator.setActive(false);
+        progress?.classList?.remove?.("is-active", "is-indeterminate");
+    }
+
+    function syncProgress(info) {
+        if (destroyed) return;
+        if (panel.hidden) {
+            progressMode = "hidden";
+            progressOperation = false;
+            progressAnimator.stop();
+            progress?.classList?.remove?.("is-active", "is-indeterminate");
+            return;
+        }
+        const visible = !!info && (info.visual === "loading" || info.visual === "installing");
+        if (!visible) {
+            hideProgressAnimation();
+            return;
+        }
+        if (info.indeterminate || !Number.isFinite(info.progress)) {
+            progressMode = "indeterminate";
+            progressOperation = true;
+            progressAnimator.stop();
+            if (progress) {
+                progress.hidden = false;
+                progress.classList?.add?.("is-indeterminate");
+                progress.classList?.remove?.("is-active");
+                progress.removeAttribute("aria-valuenow");
+                progress.setAttribute("aria-busy", "true");
+                progress.style?.removeProperty?.("--progress");
+            }
+            if (percent) percent.hidden = true;
+            return;
+        }
+        progressMode = "determinate";
+        progressOperation = true;
+        if (progress) {
+            progress.hidden = false;
+            progress.classList?.remove?.("is-indeterminate");
+            progress.removeAttribute("aria-busy");
+        }
+        if (percent) percent.hidden = false;
+        progressAnimator.setTarget(info.progress);
+        progressAnimator.setActive(true);
+        applyProgressFrame(progressAnimator.state);
+    }
+
     function isSheet() {
         return isSheetView(win);
     }
@@ -507,28 +632,27 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
 
     function description() {
         if (service) {
-            const info = describeModelState(modelState);
-            // Service sets phase=initializing before the worker knows whether the
-            // model is cached. Until the cache list arrives or a download starts,
-            // treat that first instant as the start of Loading model… for a model
-            // that is not known to be cached.
-            if (modelState?.phase === "initializing" && !downloadObserved &&
+            const info = describeModelState(modelState, {downloadObserved});
+            // The service enters initializing before the worker knows whether the
+            // model is cached. Until that is confirmed, do not claim installation:
+            // show an indeterminate download without inventing a percentage.
+            if (modelState?.phase === "initializing" && !downloadObserved && !installConfirmed &&
                 !cachedIds.has(modelState.selected)) {
                 return {
                     ...info, visual: "loading", status: "loading",
-                    statusText: "Loading · 0%", notice: "Loading model… 0%",
-                    progress: 0, error: false,
+                    statusText: "Loading", notice: "Loading model…",
+                    progress: null, indeterminate: true, error: false,
                 };
             }
             return info;
         }
         if (ready) return {
             visual: "ready", name: null, status: "ready", statusText: "", notice: "",
-            progress: null, error: false,
+            progress: null, indeterminate: false, error: false,
         };
         return {
             visual: "no-model", name: null, status: "idle", statusText: "", notice: "",
-            progress: null, error: false,
+            progress: null, indeterminate: false, error: false,
         };
     }
 
@@ -605,18 +729,50 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         return run;
     }
 
-    async function refreshStorage() {
-        const request = ++storageRequest;
-        let bytes = null;
+    async function readStorageEstimate() {
+        const storage = win?.navigator?.storage;
+        if (!storage || typeof storage.estimate !== "function") {
+            return {available: false, free: null, quota: null, usage: null};
+        }
         try {
-            const storage = win?.navigator?.storage;
-            if (storage && typeof storage.estimate === "function") {
-                bytes = storageFreeBytes(await storage.estimate());
+            const estimate = await storage.estimate();
+            const quota = Number(estimate?.quota);
+            const usage = Number(estimate?.usage);
+            return {
+                available: true,
+                free: storageFreeBytes(estimate),
+                quota: Number.isFinite(quota) && quota >= 0 ? quota : null,
+                usage: Number.isFinite(usage) && usage >= 0 ? usage : null,
+            };
+        } catch {
+            return {available: true, free: null, quota: null, usage: null};
+        }
+    }
+
+    function waitStorageDelay(milliseconds) {
+        return new Promise(resolve => {
+            if (typeof win?.setTimeout === "function") win.setTimeout(resolve, milliseconds);
+            else setTimeout(resolve, milliseconds);
+        });
+    }
+
+    async function refreshStorage({retries = 0} = {}) {
+        const request = ++storageRequest;
+        let result = null;
+        for (let attempt = 0; attempt <= retries; attempt++) {
+            if (attempt > 0) {
+                const delay = STORAGE_RETRY_DELAYS[Math.min(attempt - 1, STORAGE_RETRY_DELAYS.length - 1)];
+                await waitStorageDelay(delay);
+                if (request !== storageRequest) return result;
             }
-        } catch { bytes = null; }
-        if (request !== storageRequest) return;
-        freeBytes = bytes;
-        if (!panel.hidden) syncView();
+            const next = await readStorageEstimate();
+            if (request !== storageRequest) return result;
+            result = next;
+            freeBytes = next.free;
+            if (!panel.hidden) syncView();
+            if (!next.available) break;
+        }
+        return result;
     }
 
     function closeDeleteDialog() {
@@ -668,7 +824,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         closeDeleteDialog();
         if (!deleted) pickerMessage = "Could not delete this model. Try again.";
         await refreshCache();
-        await refreshStorage();
+        await refreshStorage({retries: STORAGE_RETRY_DELAYS.length});
         if (!panel.hidden) syncView();
     }
 
@@ -695,23 +851,36 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         (option?.radio || closeButton)?.focus?.({preventScroll: true});
     }
 
+    function focusInitial() {
+        const {readyView, state} = computeView();
+        if (readyView) {
+            if (isSheet()) closeButton?.focus?.({preventScroll: true});
+            else field?.focus?.({preventScroll: true});
+        } else if (state === "change-model" || state === "no-model" || state === "error") focusPicker();
+        else closeButton?.focus?.({preventScroll: true});
+    }
+
     function ensureModalFocus() {
         if (panel.hidden || !isSheet() || deleteConfirm?.open) return;
         const active = page.activeElement;
         if (active && panel.contains(active)) return;
         const {readyView, state} = computeView();
-        if (readyView) field?.focus?.({preventScroll: true});
-        else if (state === "change-model" || state === "no-model" || state === "error") focusPicker();
+        if (readyView) {
+            // Focusing the textarea on a phone opens the on-screen keyboard.
+            (isSheet() ? closeButton : field)?.focus?.({preventScroll: true});
+        } else if (state === "change-model" || state === "no-model" || state === "error") focusPicker();
         else closeButton?.focus?.({preventScroll: true});
     }
 
-    function syncView() {
+    function syncView({ensureFocus = false} = {}) {
+        if (destroyed) return;
         const {info, readyView, state} = computeView();
         const active = modelState?.active || null;
         const chatActive = readyView;
         const hasEntries = entries.length > 0;
         const showContext = !!contextValue && readyView;
-        const storageFull = state === "error" && /storage is full|quota/i.test(info.notice || "");
+        const storageFull = state === "error" &&
+            (modelState?.errorCode === "storage" || /storage is full|quota/i.test(info.notice || ""));
         const chatTitle = chatActive && (contextValue || hasEntries) ? currentTitle() : "";
         if (titleNode) {
             setText(titleNode, chatTitle);
@@ -750,13 +919,13 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (lifecycleVisible) {
             setText(loadingModel, info.name || "");
             setText(loadingLabel, state === "loading" ? "Downloading model…" : "Installing model…");
-            const pct = Math.max(0, Math.min(100, Math.round(info.progress ?? 0)));
-            if (percent) setText(percent, `${pct}%`);
         }
+        syncProgress(lifecycleVisible ? info : null);
         if (errorBox) {
             errorBox.hidden = state !== "error";
             if (state === "error") {
-                setText(errorTitle, storageFull ? "Browser storage is full" : "Couldn't load this model");
+                setText(errorTitle, modelState?.errorTitle ||
+                    (storageFull ? "Browser storage is full" : "Couldn't load this model"));
                 let description = info.notice || "";
                 if (storageFull) {
                     description = description.replace(/^Browser storage is full\.?\s*/i, "").trim();
@@ -777,23 +946,12 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
             notice.dataset.error = String(!!noticeError);
         }
         if (noticeText) setText(noticeText, noticeValue);
-        if (progress) {
-            const progressValue = lifecycleVisible ? info.progress : null;
-            progress.hidden = progressValue === null;
-            if (progressValue === null) {
-                progress.removeAttribute("aria-valuenow");
-            } else {
-                const pct = Math.max(0, Math.min(100, Math.round(progressValue)));
-                progress.setAttribute("aria-valuenow", String(pct));
-                progress.style.setProperty("--progress", `${pct}%`);
-            }
-        }
         if (generatingLabel) generatingLabel.hidden = !running;
 
         const pickerVisible = state === "no-model" || state === "error" || state === "change-model";
         if (picker) picker.hidden = !pickerVisible;
+        if (freeSpaceNode) setText(freeSpaceNode, freeSpaceValue(freeBytes));
         if (pickerVisible) {
-            if (freeSpaceNode) setText(freeSpaceNode, freeSpaceValue(freeBytes));
             for (const option of pickerOptions) {
                 const cached = cachedIds.has(option.model.id);
                 const local = localIds.has(option.model.id);
@@ -876,7 +1034,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (composerVisible && field) resize();
         applyPanelHeight();
         updateReserve();
-        ensureModalFocus();
+        if (ensureFocus && !suppressAutoFocus) ensureModalFocus();
     }
 
     function updateCacheAndSync() {
@@ -885,7 +1043,9 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         syncView();
     }
 
-    function open(nextMode = "general", nextContext = "") {
+    function open(nextMode = "general", nextContext = "", {focus: shouldFocus = true, scroll: shouldScroll = true} = {}) {
+        if (destroyed) return;
+        suppressAutoFocus = !shouldFocus;
         contextValue = typeof nextContext === "string" ? nextContext : "";
         statusMessage = "";
         statusError = false;
@@ -896,34 +1056,38 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         pickerMessage = "";
         closeDeleteDialog();
         picked = modelState?.phase === "error" ? (modelState.selected || null) : null;
-        if (field) field.value = "";
         panel.hidden = false;
         syncModalState();
-        syncView();
-        scrollToLatest();
+        syncView({ensureFocus: false});
+        if (shouldScroll) scrollToLatest();
         resize();
         applyPanelHeight();
         updateCacheAndSync();
-        if (computeView().readyView) field?.focus?.({preventScroll: true});
-        else closeButton?.focus?.({preventScroll: true});
+        if (!shouldFocus) return;
+        // The draft, context, history and model selection survive close/open.
+        focusInitial();
     }
 
     function close() {
+        if (destroyed) return;
+        suppressAutoFocus = false;
         pendingDelete = null;
         closeDeleteDialog();
+        pauseProgressAnimation();
+        if (page.activeElement && panel.contains(page.activeElement)) page.activeElement.blur?.();
         panel.hidden = true;
         syncModalState();
         updateReserve();
     }
 
     function focus() {
-        const {readyView, state} = computeView();
-        if (readyView) field?.focus?.({preventScroll: true});
-        else if (state === "change-model" || state === "no-model" || state === "error") focusPicker();
-        else closeButton?.focus?.({preventScroll: true});
+        if (destroyed) return;
+        suppressAutoFocus = false;
+        focusInitial();
     }
 
     function render(state = {}) {
+        if (destroyed) return;
         if ("ready" in state) ready = !!state.ready;
         if ("canSubmit" in state) canSubmit = !!state.canSubmit;
         else if ("ready" in state) canSubmit = !!state.ready;
@@ -940,37 +1104,65 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }
 
     function handleServiceState(state) {
+        if (destroyed) return;
         const previous = modelState;
+        const previousAttempt = Number.isFinite(previous?.attempt) ? previous.attempt : null;
+        const nextAttempt = Number.isFinite(state?.attempt) ? state.attempt : null;
+        if (nextAttempt !== null && currentAttempt !== null && nextAttempt < currentAttempt) return;
+        const attemptChanged = nextAttempt !== null && previousAttempt !== null &&
+            nextAttempt !== previousAttempt;
+        if (nextAttempt !== null) currentAttempt = nextAttempt;
         const wasReady = !!previous?.ready;
+        const loading = state.phase === "downloading" || state.phase === "initializing";
+        const wasLoading = previous?.phase === "downloading" || previous?.phase === "initializing";
+        const newAttempt = loading &&
+            (!wasLoading || previous?.selected !== state?.selected || attemptChanged);
         modelState = state;
+        if (newAttempt) {
+            downloadObserved = false;
+            installConfirmed = false;
+            progressAnimator.reset();
+        }
         if (state.phase === "downloading") downloadObserved = true;
-        if (state.phase === "initializing" && previous?.phase === "initializing" &&
-            previous.selected === state.selected && !downloadObserved) {
-            // The worker repeats initializing when the model is already cached.
-            downloadObserved = true;
+        if (state.phase === "initializing" && !downloadObserved && previous?.phase === "initializing" &&
+            previous.selected === state.selected && !previous.retrying && !state.retrying) {
+            // The worker repeats initializing when the model was already cached.
+            installConfirmed = true;
         }
         if (state.ready) {
             downloadObserved = false;
+            installConfirmed = false;
             changingModel = false;
             picked = null;
         }
         if (state.phase === "error" && (previous?.phase !== "error" || picked === null)) {
             downloadObserved = false;
+            installConfirmed = false;
             changingModel = false;
             picked = state.selected || null;
         }
-        if (!panel.hidden) {
-            syncView();
-            if (state.ready && !wasReady && computeView().readyView) {
-                field?.focus?.({preventScroll: true});
-            }
+        const progressOnly = !newAttempt && loading && wasLoading &&
+            state.phase === "downloading" && previous?.phase === "downloading" &&
+            previous?.selected === state.selected && !state.ready && !state.error &&
+            Number.isFinite(previous?.progress) && Number.isFinite(state.progress);
+        if (progressOnly) {
+            if (!panel.hidden) syncProgress(description());
+            return;
         }
-        if (state.ready || state.phase === "error") {
+        if (!panel.hidden) {
+            const completed = state.ready && !wasReady;
+            if (completed) suppressAutoFocus = true;
+            // Asynchronous WebLLM state changes must never move the user's focus.
+            syncView({ensureFocus: false});
+        } else if (!loading) {
+            progressAnimator.stop();
+        }
+        if (state.ready || state.phase === "error" || (wasLoading && !loading)) {
             void refreshCache();
-            void refreshStorage();
+            void refreshStorage({retries: STORAGE_RETRY_DELAYS.length});
         }
     }
-    service?.subscribe?.(handleServiceState);
+    unsubscribeService = service?.subscribe?.(handleServiceState) || null;
 
     form?.addEventListener("submit", event => {
         event.preventDefault();
@@ -1011,7 +1203,8 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         pendingDelete = null;
         pickerMessage = "";
         syncView();
-        field?.focus?.({preventScroll: true});
+        if (isSheet()) closeButton?.focus?.({preventScroll: true});
+        else field?.focus?.({preventScroll: true});
     });
     installButton?.addEventListener("click", async () => {
         if (!service || !picked || service.busy || deleting) return;
@@ -1022,6 +1215,8 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         pickerMessage = "";
         downloadObserved = false;
         if (cachePending) await cachePromise.catch(() => {});
+        if (!service || service.busy || picked !== id) return;
+        await refreshStorage();
         if (!service || service.busy || picked !== id) return;
         changingModel = false;
         const result = service.save?.(id);
@@ -1045,6 +1240,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     backdrop?.addEventListener("wheel", stopBackdropScroll, {passive: false});
     backdrop?.addEventListener("touchmove", stopBackdropScroll, {passive: false});
     resizeHandle?.addEventListener("pointerdown", event => {
+        if (isSheet()) return;
         if (event.button !== undefined && event.button !== 0) return;
         if (panel.hidden || !computeView().readyView) return;
         const rect = panel.getBoundingClientRect?.();
@@ -1057,7 +1253,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         event.preventDefault?.();
     });
     resizeHandle?.addEventListener("pointermove", event => {
-        if (!drag) return;
+        if (!drag || isSheet()) return;
         if (drag.pointerId !== undefined && event.pointerId !== undefined &&
             drag.pointerId !== event.pointerId) return;
         event.preventDefault?.();
@@ -1069,6 +1265,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     resizeHandle?.addEventListener("pointercancel", finishDrag);
     resizeHandle?.addEventListener("lostpointercapture", finishDrag);
     resizeHandle?.addEventListener("keydown", event => {
+        if (isSheet()) return;
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         if (panel.hidden || !computeView().readyView) return;
         event.preventDefault?.();
@@ -1109,6 +1306,19 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     });
     panel.addEventListener("keydown", event => {
         if (isSheet()) trapFocus(panel, event);
+        if (event.key === "Escape" && running && !event.isComposing && event.keyCode !== 229) {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            onStop?.();
+        }
+    });
+    panel.addEventListener("focusout", () => {
+        Promise.resolve().then(() => {
+            if (destroyed || panel.hidden || !isSheet() || deleteConfirm?.open) return;
+            const active = page.activeElement;
+            if (active && (panel.contains(active) || deleteConfirm?.contains?.(active))) return;
+            closeButton?.focus?.({preventScroll: true});
+        });
     });
     page.addEventListener("keydown", event => {
         if (event.key !== "Escape" || !pendingDelete) return;
@@ -1119,6 +1329,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }, true);
     let reserveFrame = null;
     function scheduleReserveUpdate() {
+        if (destroyed) return;
         if (typeof win?.requestAnimationFrame === "function") {
             if (reserveFrame !== null) win.cancelAnimationFrame?.(reserveFrame);
             reserveFrame = win.requestAnimationFrame(() => {
@@ -1129,7 +1340,31 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
             updateReserve();
         }
     }
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        suppressAutoFocus = false;
+        if (reserveFrame !== null) win?.cancelAnimationFrame?.(reserveFrame);
+        reserveFrame = null;
+        try { unsubscribeService?.(); } catch { /* The service may already be gone. */ }
+        unsubscribeService = null;
+        progressAnimator.destroy();
+        progressMode = "hidden";
+        progressOperation = false;
+        progress?.classList?.remove?.("is-active", "is-indeterminate");
+        try { page.removeEventListener?.("pagehide", onPageHide); }
+        catch { /* Page lifecycle listeners may be unavailable. */ }
+        try { reducedMotionMedia?.removeEventListener?.("change", onReducedMotionChange); }
+        catch { /* Media queries may not support listener removal. */ }
+    }
+    const onPageHide = event => {
+        // A bfcache-preserved document keeps its panel and service alive.
+        if (event?.persisted === true) return;
+        destroy();
+    };
+    page.addEventListener?.("pagehide", onPageHide);
     const syncResponsive = () => {
+        if (destroyed) return;
         syncModalState();
         applyPanelHeight();
         fitModelTags();
@@ -1139,6 +1374,12 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     win?.addEventListener?.("resize", syncResponsive);
     win?.addEventListener?.("orientationchange", syncResponsive);
     win?.visualViewport?.addEventListener?.("resize", syncResponsive);
+    const refreshStorageOnReturn = () => {
+        if (destroyed || page.visibilityState === "hidden" || page.hidden === true) return;
+        void refreshStorage({retries: STORAGE_RETRY_DELAYS.length});
+    };
+    page.addEventListener?.("visibilitychange", refreshStorageOnReturn);
+    win?.addEventListener?.("focus", refreshStorageOnReturn);
     try { win?.matchMedia?.(SHEET_QUERY).addEventListener?.("change", syncResponsive); } catch { /* Older browsers. */ }
     try {
         if (win?.ResizeObserver && modelList) new win.ResizeObserver(fitModelTags).observe(modelList);
@@ -1156,6 +1397,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         focus,
         render,
         setHistory(next) {
+            if (destroyed) return;
             entries = normalizeHistory(next);
             renderHistory();
             if (!panel.hidden) {
@@ -1164,16 +1406,18 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
             }
         },
         setValue(next) {
-            if (!field) return;
+            if (destroyed || !field) return;
             field.value = typeof next === "string" ? next : "";
             resize();
             if (!panel.hidden) syncView();
         },
         setContext(next) {
+            if (destroyed) return;
             contextValue = typeof next === "string" ? next : "";
             if (!panel.hidden) syncView();
         },
         get value() { return field?.value ?? ""; },
         get isOpen() { return !panel.hidden; },
+        destroy,
     };
 }

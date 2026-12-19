@@ -41,7 +41,8 @@ test("only the four product recommendations lead the list without changing the s
         "Phi-3.5-mini-instruct-q4f16_1-MLC", "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
     ];
     assert.deepEqual(orderedModels.slice(0, 4).map(model => model.id), ids);
-    assert.deepEqual(new Set(orderedModels), new Set(models));
+    assert.ok(orderedModels.length === models.length &&
+        orderedModels.every(model => models.includes(model)), "orderedModels contains the same catalog entries");
     for (const model of orderedModels) {
         const tags = modelTags(model).map(tag => tag.label);
         assert.ok(tags.length <= 3);

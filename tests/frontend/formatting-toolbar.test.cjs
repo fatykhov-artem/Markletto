@@ -120,10 +120,8 @@ test("uppercase underline tags are not treated as markdown underline on either s
 });
 
 test("toolbar markup follows the FEAT-008 order, block picker and icon-only AI contract", () => {
-    const toolbar = template.slice(
-        template.indexOf('<div class="floating-toolbar"'),
-        template.indexOf('<div class="editor-link"', template.indexOf('<div class="floating-toolbar"')),
-    );
+    const start = template.indexOf('<div class="floating-toolbar"');
+    const toolbar = template.slice(start, template.indexOf('<section class="link-popover"', start));
     const marksStart = toolbar.indexOf("{% for mark, icon, label in [");
     assert.ok(toolbar.indexOf('class="type-picker"') < marksStart);
     assert.ok(marksStart < toolbar.indexOf("data-ai-edit"));
@@ -172,4 +170,152 @@ test("formatting toolbar uses original Lucide symbols and shared theme-aware sty
     assert.match(css, /\.mk-ui \.floating-toolbar svg \{[\s\S]*width: 18px;[\s\S]*height: 18px;[\s\S]*stroke-width: 1\.7;/);
     assert.ok(!css.includes(".format-button.magic"));
     assert.ok(!css.includes(".toolbar-separator"));
+});
+
+test("all text formats apply across mixed supported blocks as one undoable operation", async () => {
+    const {markdownPreservesDocument} = await import("../../app/editor/markdown.mjs");
+    const source = [
+        "# Heading one",
+        "",
+        "First paragraph.",
+        "",
+        "- Bullet one",
+        "- Bullet two",
+        "",
+        "1. Ordered one",
+        "2. Ordered two",
+        "",
+        "> Quote line",
+        "",
+        "Last paragraph.",
+    ].join("\n");
+    const blockTypes = doc => {
+        const list = [];
+        doc.forEach(node => {
+            if (node.type.name === "paragraph" && node.childCount === 0) return;
+            list.push(node.type.name);
+        });
+        return list;
+    };
+    for (const kind of ["strong", "em", "strike", "underline"]) {
+        const {view, TextSelection, format, commands, serializeMarkdown, parseMarkdown, undo, redo} =
+            await setup(source);
+        const originalTypes = blockTypes(view.state.doc);
+        let from = null, to = null;
+        view.state.doc.descendants((node, pos, parent) => {
+            if (!node.isText || parent.type.spec.code) return;
+            if (from === null) from = pos;
+            to = pos + node.nodeSize;
+        });
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+        assert.equal(format.activeFormat(view.state, kind), false, kind);
+        const tr = format.applyFormat(view.state, kind);
+        assert.ok(tr, `${kind} must apply across mixed blocks`);
+        commands.dispatchBlockChange(view, tr);
+        assert.equal(format.activeFormat(view.state, kind), true, kind);
+        assert.deepEqual(blockTypes(view.state.doc), originalTypes, `${kind} keeps block structure`);
+        const markdown = serializeMarkdown(view.state.doc);
+        assert.equal(markdownPreservesDocument(view.state.doc), true, `${kind} markdown round-trip`);
+        assert.deepEqual(parseMarkdown(markdown).firstChild.type.name, "heading");
+        undo(view.state, view.dispatch);
+        assert.equal(serializeMarkdown(view.state.doc), source.replace(/^- /gm, "* "), `${kind} undo in one step`);
+        redo(view.state, view.dispatch);
+        assert.equal(format.activeFormat(view.state, kind), true, `${kind} redo`);
+    }
+});
+
+test("multi-block partial selections preserve existing overlapping formatting", async () => {
+    const {markdownPreservesDocument} = await import("../../app/editor/markdown.mjs");
+    const source = "First *two words* paragraph.\n\n- **bold words** item\n- plain item\n\n> Quote *two words* here";
+    for (const [kind, occurrence] of [["strong", 0], ["em", 1]]) {
+        const {view, TextSelection, format, commands, serializeMarkdown, undo} = await setup(source);
+        const positions = [];
+        let lastTextEnd = null;
+        view.state.doc.descendants((node, pos, parent) => {
+            if (!node.isText || parent.type.spec.code) return;
+            let index = node.text.indexOf("words");
+            while (index >= 0) {
+                positions.push(pos + index);
+                index = node.text.indexOf("words", index + 1);
+            }
+            lastTextEnd = pos + node.nodeSize;
+        });
+        view.dispatch(view.state.tr.setSelection(
+            TextSelection.create(view.state.doc, positions[occurrence], lastTextEnd)));
+        const tr = format.applyFormat(view.state, kind);
+        assert.ok(tr, `${kind} partial multi-block selection must be preserved`);
+        commands.dispatchBlockChange(view, tr);
+        assert.equal(format.activeFormat(view.state, kind), true);
+        assert.equal(markdownPreservesDocument(view.state.doc), true, `${kind} preserves existing styles`);
+        const markdown = serializeMarkdown(view.state.doc);
+        assert.ok(markdown.includes("*"), markdown);
+        undo(view.state, view.dispatch);
+        assert.equal(serializeMarkdown(view.state.doc), source.replace(/^- /gm, "* "));
+    }
+});
+
+test("toolbar disables truly invalid formatting and never displays markdown errors", async () => {
+    const formatSource = readFileSync(join(root, "app/editor/format.mjs"), "utf8");
+    assert.equal(formatSource.includes("Markdown cannot preserve"), false);
+    assert.equal(formatSource.includes("This block type cannot be applied"), false);
+    assert.equal(template.includes("Markdown cannot preserve"), false);
+    assert.match(formatSource, /button\.disabled = kind !== "link" && !applyFormat\(view\.state, kind\);/);
+    const {view, TextSelection, format} = await setup("text.");
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5, 6)));
+    assert.equal(format.applyFormat(view.state, "strong"), null, "punctuation-only markdown emphasis is truly inapplicable");
+});
+
+test("partial emphasis inside an existing bold word remains representable", async () => {
+    const {markdownPreservesDocument} = await import("../../app/editor/markdown.mjs");
+    const positions = doc => {
+        let bold = null, second = null, lastEnd = null;
+        doc.descendants((node, pos, parent) => {
+            if (!node.isText || parent.type.spec.code) return;
+            if (node.text === "Bold") bold = pos;
+            if (node.text.startsWith("Second")) second = pos;
+            lastEnd = pos + node.nodeSize;
+        });
+        return {bold, second, lastEnd};
+    };
+    const cases = [
+        {source: "**Bold** text\n\nSecond", range: map => [map.bold + 1, map.lastEnd]},
+        {source: "Second **Bold**", range: map => [map.second, map.bold + 2]},
+    ];
+    for (const {source, range} of cases) {
+        const {view, TextSelection, format, commands, serializeMarkdown, undo, redo} = await setup(source);
+        const [from, to] = range(positions(view.state.doc));
+        assert.ok(from >= 0 && to > from);
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+        const tr = format.applyFormat(view.state, "em");
+        assert.ok(tr, `partial em inside bold must apply: ${source}`);
+        commands.dispatchBlockChange(view, tr);
+        assert.equal(format.activeFormat(view.state, "em"), true);
+        assert.equal(markdownPreservesDocument(view.state.doc), true, `partial em round-trip: ${source}`);
+        const markdown = serializeMarkdown(view.state.doc);
+        assert.ok(markdown.includes("*"));
+        undo(view.state, view.dispatch);
+        assert.equal(serializeMarkdown(view.state.doc), source);
+        redo(view.state, view.dispatch);
+        assert.equal(format.activeFormat(view.state, "em"), true);
+    }
+});
+
+test("block type options are disabled only when applying the style is truly impossible", async () => {
+    const list = await setup("- Item");
+    list.view.dispatch(list.view.state.tr.setSelection(
+        list.TextSelection.create(list.view.state.doc, 3)));
+    assert.equal(list.format.blockStyleDisabled(list.view.state, "h2"), true, "heading cannot be applied inside a list item");
+    assert.equal(list.format.blockStyleDisabled(list.view.state, "paragraph"), false, "current paragraph style stays available");
+
+    const quote = await setup("> Quote");
+    quote.view.dispatch(quote.view.state.tr.setSelection(
+        quote.TextSelection.create(quote.view.state.doc, 3)));
+    assert.equal(quote.format.blockStyleDisabled(quote.view.state, "h2"), false, "heading works inside a blockquote");
+
+    const mixed = await setup("Text\n\n```python\nprint(1)\n```");
+    mixed.view.dispatch(mixed.view.state.tr.setSelection(
+        mixed.TextSelection.create(mixed.view.state.doc, 1, mixed.view.state.doc.content.size - 1)));
+    assert.equal(mixed.format.blockStyleDisabled(mixed.view.state, "h2"), true, "mixed selection with code block is blocked");
+    const formatSource = readFileSync(join(root, "app/editor/format.mjs"), "utf8");
+    assert.match(formatSource, /item\.disabled = blockStyleDisabled\(view\.state, item\.dataset\.blockStyle\);/);
 });

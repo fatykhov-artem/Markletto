@@ -21,7 +21,7 @@ test("add inserts after the target, reuses an empty block and puts the caret ins
     dispatchBlockChange(view, insertBlock(view.state, 0, "heading-3"));
     assert.equal(view.state.doc.child(1).type.name, "heading");
     assert.equal(view.state.doc.child(1).attrs.level, 3);
-    assert.equal(view.state.selection.$from.parent, view.state.doc.child(1));
+    assert.ok(view.state.selection.$from.parent === view.state.doc.child(1));
     dispatchBlockChange(view, insertBlock(view.state, 1, "quote"));
     assert.equal(view.state.doc.childCount, 4);
     assert.equal(view.state.doc.child(1).type.name, "blockquote");
@@ -49,7 +49,7 @@ test("every add-menu choice replaces an empty paragraph with the corresponding n
         assert.equal(doc.firstChild.attrs.level, level, kind);
         assert.equal(doc.childCount, doc.firstChild.isAtom ? 2 : 1, kind);
         if (doc.firstChild.isAtom) {
-            assert.equal(selection.node, doc.firstChild, kind);
+            assert.ok(selection.node === doc.firstChild, kind);
         } else {
             assert.equal(selection.$from.index(0), 0, kind);
             assert.ok(selection.$from.parent.isTextblock, kind);

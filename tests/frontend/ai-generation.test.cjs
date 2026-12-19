@@ -259,6 +259,8 @@ function buildPanel(doc) {
     const loadingLabel = make("p", {id: "loading-label"});
     const percent = make("span", {id: "percent"});
     const progress = make("div", {id: "progress", hidden: true});
+    const progressFill = make("span");
+    progress.append(progressFill);
     lifecycle.append(loadingModel, loadingLabel, percent, progress);
     const errorBox = make("section", {id: "error-box", hidden: true});
     const errorTitle = make("strong", {id: "error-title"});
@@ -318,7 +320,7 @@ function buildPanel(doc) {
     copyTemplate.content = {firstElementChild: copyButton};
     return {
         panel, resizeHandle, backdrop, field, form, send, sendIcon, clearButton, changeModel, closeButton,
-        modelLabel, modelName, modelStatus, header, history, notice, noticeText, progress, picker,
+        modelLabel, modelName, modelStatus, header, history, notice, noticeText, progress, progressFill, picker,
         generatingLabel, contextBox, contextText, removeContext, cancelChange, install, scroller, historyScroll: scroller,
         modelList, freeSpace, freeSpaceWrap, spaceWarning, pickerError, deleteConfirm, deleteDescription,
         deleteCancel, deleteConfirmButton, titleNode, intro, lifecycle, loadingModel, loadingLabel, percent,
@@ -326,9 +328,33 @@ function buildPanel(doc) {
     };
 }
 
+function createFrameClock() {
+    let time = 0;
+    let nextId = 1;
+    const frames = new Map();
+    return {
+        get now() { return time; },
+        pending() { return frames.size; },
+        requestFrame(callback) { const id = nextId++; frames.set(id, callback); return id; },
+        cancelFrame(id) { frames.delete(id); },
+        advance(milliseconds, step = 16) {
+            let remaining = milliseconds;
+            while (remaining > 0) {
+                const delta = Math.min(step, remaining);
+                remaining -= delta;
+                time += delta;
+                const batch = [...frames.entries()];
+                frames.clear();
+                for (const [, callback] of batch) callback(time);
+            }
+        },
+    };
+}
+
 async function createFixture({
     source, from, to, storage, sheet = false, ready = true, scope = "new",
     cache = null, estimate = {quota: 4e9, usage: 0.8e9}, deleteFails = false,
+    reducedMotion = false,
 }) {
     const [{openMarkdown}, {createEditorState}, {TextSelection}, ai] = await Promise.all([
         import("../../app/editor/markdown.mjs"),
@@ -357,11 +383,18 @@ async function createFixture({
         editorForm, title, toolbar, generateButton, aiToggle);
 
     let estimateValue = estimate;
+    const clock = createFrameClock();
     const win = {
         localStorage: storage || memoryStorage(),
         navigator: {storage: {estimate: async () => estimateValue}},
-        matchMedia: () => ({matches: sheet, addEventListener() {}}),
+        matchMedia: query => ({
+            matches: String(query).includes("prefers-reduced-motion") ? reducedMotion : sheet,
+            addEventListener() {}, removeEventListener() {},
+        }),
         innerHeight: 900,
+        performance: {now: () => clock.now},
+        requestAnimationFrame: callback => clock.requestFrame(callback),
+        cancelAnimationFrame: id => clock.cancelFrame(id),
         addEventListener() {}, removeEventListener() {},
         setTimeout: (callback, ms) => setTimeout(callback, ms),
         clearTimeout: id => clearTimeout(id),
@@ -428,7 +461,7 @@ async function createFixture({
     aiToggle.addEventListener("click", () => service.togglePanel?.());
     updateEditor = mounted.update;
     return {
-        ...elements, doc, win, view, service, calls, budgets, pending, deleteCalls, editButton, editorForm, aiToggle, ai, TextSelection,
+        ...elements, doc, win, clock, view, service, calls, budgets, pending, deleteCalls, editButton, editorForm, aiToggle, ai, TextSelection,
         get cacheState() { return cacheState; },
         setEstimate(next) { estimateValue = next; },
         get state() { return state; },
@@ -447,6 +480,7 @@ async function createFixture({
             elements.field.value = value;
             elements.field.emit({type: "input", bubbles: true, defaultPrevented: false, preventDefault() {}});
         },
+        destroy() { mounted.destroy?.(); },
     };
 }
 
@@ -466,7 +500,7 @@ test("resultTarget keeps inline edits editable and anchors block/generated resul
     const nextInline = resultTarget(inline.doc, from, end);
     assert.equal(nextInline.mode, "edit");
     assert.equal(nextInline.text, "***new***");
-    assert.equal(nextInline.doc, inline.doc);
+    assert.ok(nextInline.doc === inline.doc);
 
     const blockSource = openMarkdown("old").doc;
     let blockState = createEditorState(blockSource);
@@ -476,7 +510,7 @@ test("resultTarget keeps inline edits editable and anchors block/generated resul
     block.mapping.maps[0].forEach((_a, _b, start, stop) => { from = start; end = stop; });
     const nextBlock = resultTarget(block.doc, from, end);
     assert.equal(nextBlock.mode, "generate");
-    assert.equal(nextBlock.doc, block.doc);
+    assert.ok(nextBlock.doc === block.doc);
     assert.equal(nextBlock.at <= block.doc.content.size, true);
 
     const generated = insertGenerated(state, state.doc.firstChild.nodeSize, "## Heading\n\nText");
@@ -635,6 +669,32 @@ test("an invalid source range is never overwritten and reports the problem", asy
     assert.match(fixture.history.lastElementChild.textContent, /replacement/);
 });
 
+test("mock numbered-list answers apply to Selected text, update context and keep the highlight", async () => {
+    for (const {source, from, to, answer, expected, context, updated} of [
+        {source: "1. Find sum\n2. Keep\n3. Last", from: 3, to: 11, answer: "1. 4",
+            expected: "1. 4\n2. Keep\n3. Last", context: "1. 4", updated: "1. Done\n2. Keep\n3. Last"},
+        {source: "1. First\n2. Second\n3. Last", from: 3, to: 18, answer: "1. One\n2. Two",
+            expected: "1. One\n2. Two\n3. Last", context: "1. One\n2. Two", updated: "1. Done\n2. Last"},
+    ]) {
+        const fixture = await createFixture({source, from, to});
+        fixture.openPanel();
+        await fixture.settle(20);
+        await fixture.submit("Напиши только ответ");
+        fixture.pending[0].resolve(answer);
+        await fixture.settle(120);
+        assert.equal(fixture.toMarkdown(fixture.state.doc), expected);
+        assert.equal(fixture.notice.hidden, true);
+        assert.equal(fixture.contextText.textContent, context);
+        const plugin = fixture.state.plugins.find(item => item.key?.startsWith("ai-edit-result"));
+        assert.ok(plugin.props.decorations(fixture.state).find().length > 0);
+        await fixture.submit("Shorten it");
+        assert.equal(fixture.calls.at(-1).selection, context);
+        fixture.pending.at(-1).resolve("Done");
+        await fixture.settle(120);
+        assert.equal(fixture.toMarkdown(fixture.state.doc), updated);
+    }
+});
+
 test("context removal is blocked while generating so the active edit target stays intact", async () => {
     const fixture = await createFixture({source: "Before old after.", from: 8, to: 11});
     fixture.openPanel();
@@ -671,7 +731,7 @@ test("Delete context removes selected text without touching article, history, dr
     assert.equal(fixture.contextBox.hidden, false);
     assert.equal(fixture.contextText.textContent, selected);
     assert.equal(fixture.history.children.length, 4);
-    assert.equal(fixture.contextBox.parentElement, fixture.panel);
+    assert.ok(fixture.contextBox.parentElement === fixture.panel);
     assert.equal(fixture.scroller.contains(fixture.contextBox), false);
     fixture.typeDraft("Write a closing note");
     await fixture.settle(120);
@@ -1558,15 +1618,29 @@ test("FEAT-006 lifecycle, model errors and storage-full states render dedicated 
     assert.equal(fixture.panel.dataset.state, "loading");
     assert.equal(fixture.lifecycle.hidden, false);
     assert.equal(fixture.loadingLabel.textContent, "Downloading model…");
-    assert.equal(fixture.percent.textContent, "64%");
+    assert.equal(fixture.percent.textContent, "0%", "progress eases toward the confirmed value instead of jumping");
     assert.equal(fixture.progress.hidden, false);
-    assert.equal(fixture.progress.getAttribute("aria-valuenow"), "64");
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), "0");
     assert.equal(fixture.picker.hidden, true);
+    fixture.clock.advance(200);
+    const midway = Number.parseInt(fixture.percent.textContent, 10);
+    assert.ok(midway > 0 && midway < 64, `expected smooth intermediate progress, got ${midway}%`);
+    assert.equal(fixture.percent.textContent, fixture.progress.style.props["--progress"]);
+    fixture.clock.advance(5000);
+    assert.equal(fixture.percent.textContent, "64%");
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), "64");
+    assert.equal(fixture.progress.style.props["--progress"], "64%");
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
+    assert.equal(fixture.clock.pending(), 0, "animation stops once it catches up");
 
     fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
     assert.equal(fixture.panel.dataset.state, "installing");
     assert.equal(fixture.loadingLabel.textContent, "Installing model…");
+    assert.equal(fixture.percent.textContent, "64%", "100% is reached smoothly during installation");
+    fixture.clock.advance(8000);
     assert.equal(fixture.percent.textContent, "100%");
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), "100");
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
 
     fixture.service.emitState({
         phase: "error", ready: false,
@@ -1578,9 +1652,788 @@ test("FEAT-006 lifecycle, model errors and storage-full states render dedicated 
     assert.equal(fixture.errorDescription.textContent, "Free up space or choose a smaller model.");
     assert.equal(fixture.picker.hidden, false);
     assert.equal(fixture.lifecycle.hidden, true);
+    assert.equal(fixture.progress.hidden, true);
+    assert.equal(fixture.progress.classList.contains("is-active"), false);
+    assert.equal(fixture.clock.pending(), 0, "error cancels any running progress animation");
 
     fixture.service.emitState({phase: "error", ready: false, error: "No compatible GPU."});
     assert.equal(fixture.panel.dataset.state, "error");
     assert.equal(fixture.errorTitle.textContent, "Couldn't load this model");
     assert.equal(fixture.errorDescription.textContent, "No compatible GPU.");
+});
+
+test("free space refreshes before download, retries delayed estimates after cache changes and updates on tab return", async () => {
+    const {models} = await import("../../app/editor/ai/catalog.mjs");
+    const [first] = models;
+    const fixture = await createFixture({
+        source: "Text.", ready: false,
+        cache: {complete: [first.id], local: [first.id]},
+        estimate: {quota: 10e9, usage: 1e9},
+    });
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.freeSpace.textContent, "≈ 9.0 GB");
+
+    let estimateCalls = 0;
+    fixture.win.navigator.storage.estimate = async () => {
+        estimateCalls++;
+        return estimateCalls === 1 ? {quota: 10e9, usage: 1e9} : {quota: 10e9, usage: 3e9};
+    };
+    fixture.service.emitState({phase: "ready", ready: true, active: first.id});
+    await fixture.settle(20);
+    assert.equal(fixture.freeSpace.textContent, "≈ 9.0 GB", "stale browser estimate is shown first");
+    await fixture.settle(300);
+    assert.equal(estimateCalls >= 2, true);
+    assert.equal(fixture.freeSpace.textContent, "≈ 7.0 GB");
+
+    fixture.win.navigator.storage.estimate = async () => ({quota: 10e9, usage: 5e9});
+    fixture.doc.emit({type: "visibilitychange"});
+    await fixture.settle(20);
+    assert.equal(fixture.freeSpace.textContent, "≈ 5.0 GB");
+
+    const second = await createFixture({
+        source: "Text.", ready: false,
+        cache: {complete: [], local: []},
+        estimate: {quota: 10e9, usage: 1e9},
+    });
+    second.openPanel();
+    await second.settle(20);
+    const option = modelOption(second, first.id);
+    option.radio.checked = true;
+    fire(option.radio, "change");
+    const order = [];
+    second.win.navigator.storage.estimate = async () => {
+        order.push("estimate");
+        return {quota: 10e9, usage: 2e9};
+    };
+    second.service.save = id => {
+        order.push(`save:${id}`);
+        return Promise.resolve(true);
+    };
+    fire(second.install, "click");
+    await second.settle(20);
+    assert.deepEqual(order, ["estimate", `save:${first.id}`]);
+    assert.equal(second.freeSpace.textContent, "≈ 8.0 GB");
+});
+
+test("model load errors keep their own category instead of showing storage-full", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({
+        phase: "error", ready: false, errorCode: "network", errorTitle: "Network error",
+        error: "The download was interrupted by a network error. Check your connection and try again.",
+    });
+    assert.equal(fixture.panel.dataset.state, "error");
+    assert.equal(fixture.errorTitle.textContent, "Network error");
+    assert.match(fixture.errorDescription.textContent, /network error/i);
+    assert.equal(fixture.picker.hidden, false);
+    assert.equal(fixture.lifecycle.hidden, true);
+
+    fixture.service.emitState({
+        phase: "error", ready: false, errorCode: "gpu-oom", errorTitle: "Not enough GPU memory",
+        error: "The GPU ran out of memory while loading this model. Try a smaller model or close other GPU-heavy tabs.",
+    });
+    assert.equal(fixture.panel.dataset.state, "error");
+    assert.equal(fixture.errorTitle.textContent, "Not enough GPU memory");
+
+    fixture.service.emitState({
+        phase: "error", ready: false, errorCode: "storage", errorTitle: "Browser storage is full",
+        error: "Browser storage is full. Free up space or choose a smaller model.",
+    });
+    assert.equal(fixture.panel.dataset.state, "storage-full");
+    assert.equal(fixture.errorTitle.textContent, "Browser storage is full");
+    assert.equal(fixture.errorDescription.textContent, "Free up space or choose a smaller model.");
+});
+
+test("cached models are not subtracted from the free-space estimate twice", async () => {
+    const {models} = await import("../../app/editor/ai/catalog.mjs");
+    const cached = models[0];
+    const fixture = await createFixture({
+        source: "Text.", ready: false,
+        cache: {complete: [cached.id], local: [cached.id]},
+        estimate: {quota: 300e6, usage: 200e6},
+    });
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.freeSpace.textContent, "≈ 100 MB");
+    const option = modelOption(fixture, cached.id);
+    option.radio.checked = true;
+    fire(option.radio, "change");
+    assert.equal(fixture.spaceWarning.hidden, true);
+    assert.equal(fixture.freeSpace.textContent, "≈ 100 MB");
+});
+
+test("Alt+I opens Ask AI with selection context, generate mode, open-panel focus and model picker when not ready", async () => {
+    const {mountEditorShortcuts, createShortcutHandlers} = await import("../../app/editor/shortcuts.mjs");
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11});
+    const editorDom = fixture.doc.createElement("div");
+    fixture.view.dom = editorDom;
+    fixture.view.editable = true;
+    fixture.view.composing = false;
+    const handlers = createShortcutHandlers({ai: () => fixture.service.openPanel()});
+    mountEditorShortcuts({view: fixture.view, page: fixture.doc, handlers, panel: fixture.panel, mac: false});
+    const altI = (properties = {}) => fire(editorDom, "keydown", {
+        key: "i", code: "KeyI", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, ...properties,
+    });
+
+    const first = altI();
+    await fixture.settle(20);
+    assert.equal(first.defaultPrevented, true);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.contextText.textContent, "old");
+    assert.ok(fixture.doc.activeElement === fixture.field, "prompt receives focus after opening");
+    assert.equal(fixture.calls.length, 0, "shortcut must not submit generation");
+
+    fixture.typeDraft("Keep this draft");
+    fixture.view.dispatch(fixture.state.tr.setSelection(fixture.TextSelection.create(fixture.state.doc, 12, 18)));
+    editorDom.focus();
+    const second = altI();
+    assert.equal(second.defaultPrevented, true);
+    assert.equal(fixture.panel.hidden, false, "an open panel is not toggled closed");
+    assert.equal(fixture.contextText.textContent, "after.");
+    assert.equal(fixture.field.value, "Keep this draft");
+    assert.ok(fixture.doc.activeElement === fixture.field);
+
+    // Holding the shortcut must not re-run the action.
+    fixture.view.dispatch(fixture.state.tr.setSelection(fixture.TextSelection.create(fixture.state.doc, 1, 7)));
+    altI({repeat: true});
+    assert.equal(fixture.contextText.textContent, "after.");
+    assert.equal(fixture.calls.length, 0);
+
+    // With no selection the current insertion position is kept in generate mode.
+    fire(fixture.closeButton, "click");
+    assert.equal(fixture.panel.hidden, true);
+    fixture.view.dispatch(fixture.state.tr.setSelection(fixture.TextSelection.create(fixture.state.doc, 8)));
+    altI();
+    await fixture.settle(120);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.contextText.textContent, "");
+    assert.ok(fixture.doc.activeElement === fixture.field);
+    assert.equal(fixture.budgets.some(operation => operation.mode === "generate"), true);
+    assert.equal(fixture.calls.length, 0);
+
+    // Without a ready model the same shortcut opens the embedded model picker.
+    const cold = await createFixture({source: "Before old after.", from: 8, to: 11, ready: false});
+    const coldEditor = cold.doc.createElement("div");
+    cold.view.dom = coldEditor;
+    cold.view.editable = true;
+    cold.view.composing = false;
+    mountEditorShortcuts({view: cold.view, page: cold.doc, panel: cold.panel, mac: false,
+        handlers: createShortcutHandlers({ai: () => cold.service.openPanel()})});
+    fire(coldEditor, "keydown", {key: "i", code: "KeyI", altKey: true});
+    await cold.settle(20);
+    assert.equal(cold.panel.hidden, false);
+    assert.equal(cold.panel.dataset.state, "no-model");
+    assert.equal(cold.picker.hidden, false);
+    assert.equal(cold.contextText.textContent, "old");
+    assert.equal(cold.calls.length, 0);
+
+    // AI disabled in configuration: no handler is registered, so the chord is not intercepted.
+    const disabled = await createFixture({source: "Before old after.", from: 8, to: 11});
+    const disabledEditor = disabled.doc.createElement("div");
+    disabled.view.dom = disabledEditor;
+    disabled.view.editable = true;
+    mountEditorShortcuts({view: disabled.view, page: disabled.doc, panel: disabled.panel, mac: false,
+        handlers: createShortcutHandlers({formatting: {}})});
+    const untouched = fire(disabledEditor, "keydown", {key: "i", code: "KeyI", altKey: true});
+    assert.equal(untouched.defaultPrevented, false);
+    assert.equal(disabled.panel.hidden, true);
+});
+
+test("AI panel keeps Enter/Shift+Enter behavior and Escape during generation stops without closing", async () => {
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11});
+    fixture.openPanel();
+    await fixture.settle(20);
+    const shiftEnter = fire(fixture.field, "keydown", {key: "Enter", shiftKey: true});
+    assert.equal(shiftEnter.defaultPrevented, false, "Shift+Enter falls through to a native newline");
+
+    fixture.form.requestSubmit = () => fixture.form.emit({
+        type: "submit", bubbles: true, defaultPrevented: false, preventDefault() {},
+    });
+    fixture.typeDraft("Make it new");
+    await fixture.settle(120);
+    const enter = fire(fixture.field, "keydown", {key: "Enter", shiftKey: false});
+    assert.equal(enter.defaultPrevented, true);
+    assert.equal(fixture.calls.length, 1);
+    assert.equal(fixture.calls[0].instruction, "Make it new");
+    assert.equal(fixture.panel.dataset.state, "generating");
+
+    let cancelled = 0;
+    fixture.service.cancel = () => { cancelled += 1; return Promise.resolve(true); };
+    const escape = fire(fixture.field, "keydown", {key: "Escape"});
+    assert.equal(escape.defaultPrevented, true);
+    assert.equal(cancelled, 1);
+    assert.equal(fixture.panel.hidden, false, "Escape stops generation without closing the panel");
+    fixture.pending[0].resolve("late answer");
+    await fixture.settle(120);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.toMarkdown(fixture.state.doc), "Before old after.");
+    assert.notEqual(fixture.panel.dataset.state, "generating");
+});
+
+function progressValue(fixture) {
+    return Number.parseInt(fixture.percent.textContent, 10);
+}
+
+function progressSamples(fixture, milliseconds, step = 16) {
+    const samples = [];
+    let remaining = milliseconds;
+    while (remaining > 0) {
+        const delta = Math.min(step, remaining);
+        remaining -= delta;
+        fixture.clock.advance(delta, delta);
+        samples.push(progressValue(fixture));
+    }
+    return samples;
+}
+
+function advanceProgressTo(fixture, target, limitMs = 20000) {
+    let elapsed = 0;
+    const seen = [];
+    while (elapsed < limitMs) {
+        fixture.clock.advance(16, 16);
+        elapsed += 16;
+        const value = progressValue(fixture);
+        seen.push(value);
+        if (value >= target && fixture.clock.pending() === 0) break;
+    }
+    return seen;
+}
+
+function assertSynchronizedProgress(fixture) {
+    const pct = progressValue(fixture);
+    assert.equal(fixture.percent.textContent, `${pct}%`);
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), String(pct));
+    assert.equal(fixture.progress.style.props["--progress"], `${pct}%`);
+}
+
+test("FEAT-SMOOTH sequential download progress eases through 0, 5, 10 and 15 percent", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    const stages = [0, 0.05, 0.10, 0.15];
+    for (const progress of stages) {
+        const target = Math.floor(progress * 100);
+        fixture.service.emitState({phase: "downloading", progress, ready: false, error: null});
+        const before = progressValue(fixture);
+        assert.ok(before <= target, "displayed value never exceeds the confirmed value");
+        if (target > before) assert.ok(before < target, "new target is not painted in one jump");
+        const samples = progressSamples(fixture, 4000);
+        let previous = before;
+        for (const sample of samples) {
+            assert.ok(Number.isInteger(sample));
+            assert.ok(sample >= previous, `progress must not move backwards: ${sample} < ${previous}`);
+            assert.ok(sample <= target, `progress must not exceed actual ${target}: ${sample}`);
+            assertSynchronizedProgress(fixture);
+            previous = sample;
+        }
+        assert.equal(progressValue(fixture), target);
+        assert.equal(fixture.progress.classList.contains("is-active"), true);
+        assert.equal(fixture.clock.pending(), 0);
+    }
+});
+
+test("FEAT-SMOOTH large jumps accelerate without skipping visual steps or overshooting", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    const stages = [0.05, 0.35, 0.70, 0.95];
+    fixture.service.emitState({phase: "downloading", progress: stages[0], ready: false, error: null});
+    advanceProgressTo(fixture, 5);
+    assert.equal(progressValue(fixture), 5);
+    for (const progress of stages.slice(1)) {
+        const target = Math.floor(progress * 100 * 1);
+        const before = progressValue(fixture);
+        fixture.service.emitState({phase: "downloading", progress, ready: false, error: null});
+        assert.equal(progressValue(fixture), before, "updating the target does not jump the display");
+        const samples = progressSamples(fixture, 8000);
+        let previous = before;
+        const distinct = new Set();
+        for (const sample of samples) {
+            assert.ok(sample >= previous);
+            assert.ok(sample <= target);
+            assertSynchronizedProgress(fixture);
+            distinct.add(sample);
+            previous = sample;
+        }
+        assert.ok(distinct.size >= Math.min(4, target - before), "large jump exposes intermediate percentages");
+        assert.equal(progressValue(fixture), target);
+        assert.equal(fixture.clock.pending(), 0);
+    }
+});
+
+test("FEAT-SMOOTH long gaps show activity without inventing percentage growth", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.35, ready: false, error: null});
+    advanceProgressTo(fixture, 35);
+    assert.equal(progressValue(fixture), 35);
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
+    assert.equal(fixture.clock.pending(), 0);
+    const samples = progressSamples(fixture, 60000);
+    assert.ok(samples.every(value => value === 35), "idle callbacks keep the percentage unchanged");
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
+    assert.equal(fixture.clock.pending(), 0);
+});
+
+test("FEAT-SMOOTH a lower callback value never moves progress backwards", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.5, ready: false, error: null});
+    advanceProgressTo(fixture, 50);
+    assert.equal(progressValue(fixture), 50);
+    fixture.service.emitState({phase: "downloading", progress: 0.3, ready: false, error: null});
+    const samples = progressSamples(fixture, 3000);
+    assert.ok(samples.every(value => value === 50));
+    assertSynchronizedProgress(fixture);
+    fixture.service.emitState({phase: "downloading", progress: 0.6, ready: false, error: null});
+    const rising = progressSamples(fixture, 8000);
+    let previous = 50;
+    for (const sample of rising) {
+        assert.ok(sample >= previous);
+        assert.ok(sample <= 60);
+        previous = sample;
+    }
+    assert.equal(progressValue(fixture), 60);
+});
+
+test("FEAT-SMOOTH confirmed download completion eases from 90 to 100 during installation", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.9, ready: false, error: null});
+    advanceProgressTo(fixture, 90);
+    assert.equal(progressValue(fixture), 90);
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
+    fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+    assert.equal(fixture.loadingLabel.textContent, "Installing model…");
+    assert.equal(fixture.percent.hidden, false);
+    assert.equal(progressValue(fixture), 90, "installation starts from the displayed 90% instead of jumping");
+    const samples = progressSamples(fixture, 12000);
+    let previous = 90;
+    const distinct = new Set();
+    for (const sample of samples) {
+        assert.ok(sample >= previous);
+        assert.ok(sample <= 100);
+        assertSynchronizedProgress(fixture);
+        distinct.add(sample);
+        previous = sample;
+    }
+    assert.ok(distinct.size >= 5, "last ten percent animate softly instead of snapping");
+    assert.equal(progressValue(fixture), 100);
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
+    assert.equal(fixture.clock.pending(), 0);
+});
+
+test("FEAT-SMOOTH error at 35% stops animations and keeps the existing error flow", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.35, ready: false, error: null});
+    advanceProgressTo(fixture, 35);
+    assert.equal(fixture.percent.textContent, "35%");
+    fixture.service.emitState({
+        phase: "error", progress: null, ready: false, errorCode: "network", errorTitle: "Network error",
+        error: "The download was interrupted by a network error. Check your connection and try again.",
+    });
+    assert.equal(fixture.lifecycle.hidden, true);
+    assert.equal(fixture.progress.hidden, true);
+    assert.equal(fixture.progress.classList.contains("is-active"), false);
+    assert.equal(fixture.progress.classList.contains("is-indeterminate"), false);
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), null);
+    assert.equal(fixture.clock.pending(), 0);
+    assert.equal(fixture.errorBox.hidden, false);
+    assert.equal(fixture.errorTitle.textContent, "Network error");
+    progressSamples(fixture, 5000);
+    assert.equal(fixture.clock.pending(), 0);
+    assert.equal(fixture.errorBox.hidden, false);
+});
+
+test("FEAT-SMOOTH retry resets progress and ignores stale events from previous attempts", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.35, ready: false, error: null});
+    advanceProgressTo(fixture, 35);
+    fixture.service.emitState({phase: "error", ready: false, error: "Network error."});
+    assert.equal(fixture.clock.pending(), 0);
+
+    fixture.service.emitState({phase: "downloading", progress: 0.10, ready: false, error: null});
+    assert.equal(fixture.panel.dataset.state, "loading");
+    assert.equal(progressValue(fixture), 0, "a new attempt restarts from zero without the old 35%");
+    const retrySamples = progressSamples(fixture, 5000);
+    assert.ok(retrySamples.every(value => value <= 10));
+    assert.equal(progressValue(fixture), 10);
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
+
+    fixture.service.emitState({
+        phase: "downloading", progress: 0.9, ready: false, error: null, attempt: 4,
+    });
+    advanceProgressTo(fixture, 90);
+    fixture.service.emitState({
+        phase: "downloading", progress: 0.95, ready: false, error: null, attempt: 3,
+    });
+    const staleSamples = progressSamples(fixture, 2000);
+    assert.ok(staleSamples.every(value => value === 90), "older attempt events are ignored");
+    assertSynchronizedProgress(fixture);
+});
+
+test("FEAT-SMOOTH cached model initialization is indeterminate without invented percents", async () => {
+    const {models} = await import("../../app/editor/ai/catalog.mjs");
+    const [model] = models;
+    const fixture = await createFixture({
+        source: "Text.", ready: false,
+        cache: {complete: [model.id], local: [model.id]},
+    });
+    fixture.openPanel();
+    await fixture.settle(30);
+    fixture.service.emitState({phase: "initializing", selected: model.id, progress: null, ready: false, error: null});
+    assert.equal(fixture.lifecycle.hidden, false);
+    assert.equal(fixture.loadingLabel.textContent, "Installing model…");
+    assert.equal(fixture.percent.hidden, true);
+    assert.equal(fixture.progress.hidden, false);
+    assert.equal(fixture.progress.classList.contains("is-indeterminate"), true);
+    assert.equal(fixture.progress.classList.contains("is-active"), false);
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), null);
+    assert.equal(fixture.progress.getAttribute("aria-busy"), "true");
+    assert.equal(fixture.clock.pending(), 0, "indeterminate motion is CSS-driven");
+
+    fixture.service.emitState({phase: "ready", selected: model.id, active: model.id, ready: true, progress: null, error: null});
+    assert.equal(fixture.lifecycle.hidden, true);
+    assert.equal(fixture.progress.hidden, true);
+    assert.equal(fixture.progress.classList.contains("is-indeterminate"), false);
+    assert.equal(fixture.chatFooter.hidden, false, "chat opens only after the model is ready");
+    assert.ok(fixture.doc.activeElement !== fixture.field);
+});
+
+test("FEAT-SMOOTH closing and reopening the panel preserves and resumes download progress", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.2, ready: false, error: null});
+    fixture.clock.advance(160);
+    const beforeClose = progressValue(fixture);
+    assert.ok(beforeClose > 0 && beforeClose < 20);
+    fire(fixture.closeButton, "click");
+    assert.equal(fixture.panel.hidden, true);
+    assert.equal(fixture.clock.pending(), 0, "closing the panel stops its animation frames");
+    assert.equal(fixture.progress.classList.contains("is-active"), false);
+    fixture.service.emitState({phase: "downloading", progress: 0.6, ready: false, error: null});
+    fixture.clock.advance(3000);
+    assert.equal(progressValue(fixture), beforeClose, "hidden panel does not animate or jump in the background");
+    assert.equal(fixture.clock.pending(), 0);
+
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(progressValue(fixture), beforeClose, "reopening resumes from the shown value");
+    const samples = progressSamples(fixture, 12000);
+    let previous = beforeClose;
+    for (const sample of samples) {
+        assert.ok(sample >= previous);
+        assert.ok(sample <= 60);
+        assertSynchronizedProgress(fixture);
+        previous = sample;
+    }
+    assert.equal(progressValue(fixture), 60);
+    assert.equal(fixture.progress.classList.contains("is-active"), true);
+});
+
+test("FEAT-SMOOTH completion while editing the article does not move focus into the AI field", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    const editor = fixture.doc.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    fixture.view.dom = editor;
+    fixture.doc.roots.push(editor);
+    editor.focus();
+    fixture.service.emitState({phase: "downloading", progress: 0.5, ready: false, error: null});
+    fixture.clock.advance(1000);
+    fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+    assert.equal(fixture.loadingLabel.textContent, "Installing model…");
+    fixture.service.emitState({phase: "ready", active: "model", ready: true, progress: null, error: null});
+    assert.ok(fixture.doc.activeElement === editor, "completion keeps the user's editing focus");
+    assert.ok(fixture.doc.activeElement !== fixture.field);
+    assert.equal(fixture.lifecycle.hidden, true);
+    assert.equal(fixture.chatFooter.hidden, false);
+});
+
+test("FEAT-SMOOTH progress respects reduced motion and mobile sheet rendering", async () => {
+    const reduced = await createFixture({source: "Text.", ready: false, reducedMotion: true});
+    reduced.openPanel();
+    await reduced.settle(20);
+    reduced.service.emitState({phase: "downloading", progress: 0.64, ready: false, error: null});
+    assert.equal(reduced.percent.textContent, "64%", "reduced motion removes trailing animation");
+    assert.equal(reduced.progress.style.props["--progress"], "64%");
+    assert.equal(reduced.clock.pending(), 0);
+    reduced.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+    assert.equal(reduced.percent.textContent, "100%");
+    assertSynchronizedProgress(reduced);
+
+    const mobile = await createFixture({source: "Text.", ready: false, sheet: true});
+    mobile.openPanel();
+    await mobile.settle(20);
+    mobile.service.emitState({phase: "downloading", progress: 0.3, ready: false, error: null});
+    const samples = progressSamples(mobile, 4000);
+    assert.ok(samples.every(value => value <= 30));
+    assert.equal(progressValue(mobile), 30);
+    assertSynchronizedProgress(mobile);
+    mobile.service.emitState({phase: "ready", active: "model", ready: true, progress: null, error: null});
+    assert.ok(mobile.doc.activeElement !== mobile.field, "mobile completion does not steal focus into the field");
+    assert.equal(mobile.lifecycle.hidden, true);
+});
+
+test("FEAT-SMOOTH unconfirmed initialization shows indeterminate loading without invented percent", async () => {
+    const fixture = await createFixture({
+        source: "Text.", ready: false,
+        cache: {complete: [], local: [], unknown: []},
+    });
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+    assert.equal(fixture.panel.dataset.state, "loading");
+    assert.equal(fixture.loadingLabel.textContent, "Downloading model…");
+    assert.equal(fixture.percent.hidden, true);
+    assert.equal(fixture.progress.classList.contains("is-indeterminate"), true);
+    assert.equal(fixture.progress.getAttribute("aria-valuenow"), null);
+    fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+    assert.equal(fixture.panel.dataset.state, "installing");
+    assert.equal(fixture.loadingLabel.textContent, "Installing model…");
+    assert.equal(fixture.percent.hidden, true);
+    assert.equal(fixture.progress.classList.contains("is-indeterminate"), true);
+    assert.equal(fixture.clock.pending(), 0);
+});
+
+test("FEAT-SMOOTH pending load completion preserves desktop editor focus and mobile sheet focus", async () => {
+    for (const sheet of [false, true]) {
+        const fixture = await createFixture({
+            source: "Before old after.", from: 8, to: 11, ready: false, sheet,
+        });
+        fire(fixture.editButton, "click");
+        await fixture.settle(20);
+        assert.equal(fixture.panel.hidden, false);
+        const editor = fixture.doc.createElement("div");
+        editor.setAttribute("contenteditable", "true");
+        fixture.doc.roots.push(editor);
+        fixture.service.emitState({phase: "downloading", progress: 0.5, ready: false, error: null});
+        fixture.clock.advance(500);
+        fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+        if (sheet) {
+            assert.equal(fixture.panel.getAttribute("aria-modal"), "true");
+            assert.equal(fixture.editorForm.inert, true);
+            assert.equal(fixture.backdrop.hidden, false);
+            assert.ok(fixture.panel.contains(fixture.doc.activeElement), "mobile modal keeps loading focus inside the sheet");
+            const focusBeforeReady = fixture.doc.activeElement;
+            fixture.service.emitState({phase: "ready", active: "model", ready: true, progress: null, error: null});
+            await fixture.settle(60);
+            assert.equal(fixture.chatFooter.hidden, false, "mobile ready chat opens after pending load");
+            assert.ok(fixture.panel.contains(fixture.doc.activeElement), "mobile ready keeps focus inside the modal sheet");
+            assert.ok(fixture.doc.activeElement === focusBeforeReady, "mobile completion does not jump focus to the input");
+            assert.ok(fixture.doc.activeElement !== fixture.field);
+            assert.ok(fixture.doc.activeElement !== editor, "inert editor stays unfocused on mobile");
+            assert.equal(fixture.panel.getAttribute("aria-modal"), "true", "ready keeps the mobile modal contract");
+            assert.equal(fixture.editorForm.inert, true);
+            assert.equal(fixture.backdrop.hidden, false);
+        } else {
+            editor.focus();
+            assert.ok(fixture.doc.activeElement === editor);
+            fixture.service.emitState({phase: "ready", active: "model", ready: true, progress: null, error: null});
+            await fixture.settle(60);
+            assert.equal(fixture.chatFooter.hidden, false, "desktop ready chat opens after pending load");
+            assert.ok(fixture.doc.activeElement === editor, "desktop completion keeps the user's editing focus");
+            assert.ok(fixture.doc.activeElement !== fixture.field);
+            assert.equal(fixture.panel.getAttribute("aria-modal"), "false");
+            assert.equal(fixture.editorForm.inert, false);
+        }
+    }
+});
+
+test("FEAT-SMOOTH destroying the panel stops animations and ignores later progress events", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.2, ready: false, error: null});
+    fixture.clock.advance(160);
+    assert.ok(fixture.clock.pending() > 0);
+    const shown = fixture.percent.textContent;
+    const visualState = fixture.panel.dataset.state;
+    fixture.destroy();
+    assert.equal(fixture.clock.pending(), 0, "destroy cancels scheduled animation frames");
+    fixture.service.emitState({phase: "downloading", progress: 0.8, ready: false, error: null});
+    fixture.clock.advance(5000);
+    assert.equal(fixture.clock.pending(), 0, "destroyed panel never reschedules animation");
+    assert.equal(fixture.percent.textContent, shown);
+    assert.equal(fixture.panel.dataset.state, visualState);
+    assert.equal(fixture.progress.classList.contains("is-active"), false);
+    assert.equal(fixture.progress.classList.contains("is-indeterminate"), false);
+});
+
+test("FEAT-SMOOTH pagehide ignores bfcache persistence and destroys only on real unload", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.doc.emit({type: "pagehide", persisted: true});
+    fixture.service.emitState({phase: "downloading", progress: 0.2, ready: false, error: null});
+    fixture.clock.advance(164);
+    assert.ok(progressValue(fixture) > 0, "bfcache pagehide keeps progress animation alive");
+    fire(fixture.closeButton, "click");
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.hidden, false, "panel reopens after bfcache pagehide");
+    const beforeUnload = fixture.percent.textContent;
+    const beforeState = fixture.panel.dataset.state;
+    fixture.doc.emit({type: "pagehide", persisted: false});
+    assert.equal(fixture.clock.pending(), 0, "real pagehide cancels pending animation frames");
+    fixture.service.emitState({phase: "downloading", progress: 0.8, ready: false, error: null});
+    fixture.clock.advance(5000);
+    assert.equal(fixture.clock.pending(), 0);
+    assert.equal(fixture.percent.textContent, beforeUnload);
+    assert.equal(fixture.panel.dataset.state, beforeState);
+    fixture.openPanel();
+    assert.equal(fixture.panel.hidden, false, "open after destroy remains a safe no-op");
+});
+
+test("AI panel async transitions never move focus or selection out of the article", async () => {
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11, ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    const editor = fixture.doc.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    fixture.doc.roots.push(editor);
+    editor.focus();
+    const selectionBefore = [fixture.state.selection.from, fixture.state.selection.to];
+    const expectFocus = label => {
+        assert.ok(fixture.doc.activeElement === editor, `${label}: editor keeps focus`);
+        assert.ok(fixture.doc.activeElement !== fixture.field, `${label}: prompt is not focused`);
+        assert.deepEqual([fixture.state.selection.from, fixture.state.selection.to], selectionBefore, `${label}: selection unchanged`);
+    };
+    const transitions = [
+        ["downloading", {phase: "downloading", progress: 0.3, ready: false, error: null}],
+        ["installing", {phase: "initializing", progress: null, ready: false, error: null}],
+        ["error", {phase: "error", ready: false, error: "Network error."}],
+        ["retry", {phase: "downloading", progress: 0.1, ready: false, error: null}],
+        ["retry installing", {phase: "initializing", progress: null, ready: false, error: null}],
+        ["ready", {phase: "ready", active: "model", ready: true, progress: null, error: null}],
+        ["switch model", {phase: "initializing", selected: "other", ready: false, error: null}],
+        ["switched ready", {phase: "ready", selected: "other", active: "other", ready: true, progress: null, error: null}],
+        ["restored cached", {phase: "initializing", selected: "other", ready: false, error: null}],
+        ["restored ready", {phase: "ready", selected: "other", active: "other", ready: true, progress: null, error: null}],
+    ];
+    for (const [label, state] of transitions) {
+        fixture.service.emitState(state);
+        expectFocus(label);
+    }
+    await fixture.settle(60);
+    expectFocus("async refresh settle");
+});
+
+test("generation completion keeps focus in the article instead of the prompt", async () => {
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11, ready: true});
+    fixture.openPanel();
+    await fixture.settle(20);
+    await fixture.submit("Rewrite");
+    const editor = fixture.doc.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    fixture.doc.roots.push(editor);
+    editor.focus();
+    fixture.pending[0].resolve("**new**");
+    await fixture.settle(150);
+    assert.ok(fixture.doc.activeElement === editor, "generation completion preserves editor focus");
+    assert.ok(fixture.doc.activeElement !== fixture.field, "generation completion does not focus prompt");
+});
+
+test("automatic pending ready chat open does not scroll the page or history", async () => {
+    const scope = "article:/articles/test";
+    const storage = memoryStorage({
+        [`markletto.ai.history.v1:${scope}`]: JSON.stringify({
+            version: 1,
+            messages: [{role: "user", text: "Earlier"}, {role: "assistant", text: "Answer", inserted: true}],
+        }),
+        "markletto.ai.model": "model",
+    });
+    const fixture = await createFixture({
+        source: "Before old after.", from: 8, to: 11, ready: false, storage, scope,
+    });
+    fire(fixture.editButton, "click");
+    await fixture.settle(20);
+    const editor = fixture.doc.createElement("div");
+    fixture.doc.roots.push(editor);
+    editor.focus();
+    fixture.service.emitState({phase: "downloading", progress: 0.5, ready: false, error: null});
+    fixture.service.emitState({phase: "initializing", progress: null, ready: false, error: null});
+    let scrollCalls = 0;
+    let scrollTop = 0;
+    const last = fixture.history.lastElementChild;
+    assert.ok(last, "history has rendered messages");
+    last.scrollIntoView = () => { scrollCalls++; };
+    Object.defineProperty(fixture.scroller, "scrollTop", {
+        configurable: true, get() { return scrollTop; }, set(value) { scrollCalls++; scrollTop = value; },
+    });
+    fixture.service.emitState({phase: "ready", active: "model", ready: true, progress: null, error: null});
+    await fixture.settle(100);
+    assert.equal(fixture.chatFooter.hidden, false);
+    assert.ok(fixture.doc.activeElement === editor);
+    assert.equal(scrollCalls, 0, "async pending completion must not scroll the page or history");
+});
+
+test("MOB-007 mobile panel ignores stored height, avoids keyboard autofocus and preserves draft and context", async () => {
+    const scope = "article:/articles/mobile-panel";
+    const storage = memoryStorage({
+        "markletto.ai.panel-height": "360",
+        [`markletto.ai.history.v1:${scope}`]: JSON.stringify({
+            version: 1,
+            messages: [{role: "user", text: "Earlier"}, {role: "assistant", text: "Answer", inserted: true}],
+        }),
+    });
+    const fixture = await createFixture({source: "Before old after.", from: 8, to: 11, storage, scope, sheet: true});
+    let viewFocusCalls = 0;
+    fixture.view.focus = () => { viewFocusCalls++; fixture.doc.activeElement = fixture.editorForm; };
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.panel.getAttribute("role"), "dialog");
+    assert.equal(fixture.panel.getAttribute("aria-modal"), "true");
+    assert.equal(fixture.editorForm.inert, true);
+    assert.equal(fixture.backdrop.hidden, false);
+    assert.equal(fixture.panel.dataset.resized, "false");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], undefined);
+    assert.ok(fixture.doc.activeElement === fixture.closeButton, "mobile open focuses a safe control inside the panel");
+    assert.ok(fixture.doc.activeElement !== fixture.field, "mobile open does not summon the keyboard");
+    assert.equal(fixture.contextText.textContent, "old");
+    const outside = fixture.doc.createElement("button");
+    fixture.doc.roots.push(outside);
+    outside.focus();
+    fire(fixture.panel, "focusout");
+    await fixture.settle(10);
+    assert.ok(fixture.doc.activeElement === fixture.closeButton, "modal sheet recovers focus after focus leaves it");
+
+    fire(fixture.resizeHandle, "pointerdown", {clientY: 100, pointerId: 1, button: 0});
+    fire(fixture.resizeHandle, "pointermove", {clientY: 20, pointerId: 1});
+    fire(fixture.resizeHandle, "pointerup", {clientY: 20, pointerId: 1});
+    fire(fixture.resizeHandle, "keydown", {key: "ArrowUp"});
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], undefined, "mobile has no manual resize");
+    assert.equal(storage.getItem("markletto.ai.panel-height"), "360", "desktop preference is not overwritten");
+    assert.equal(fixture.panel.dataset.resized, "false");
+
+    fixture.typeDraft("Keep this mobile draft");
+    fire(fixture.closeButton, "click");
+    assert.equal(fixture.panel.hidden, true);
+    assert.equal(fixture.editorForm.inert, false);
+    assert.equal(fixture.backdrop.hidden, true);
+    assert.equal(fixture.panel.getAttribute("aria-modal"), "false");
+    assert.equal(viewFocusCalls, 0, "closing on mobile does not focus the editor and reopen the keyboard");
+    assert.deepEqual([fixture.state.selection.from, fixture.state.selection.to], [8, 11]);
+
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.panel.hidden, false);
+    assert.equal(fixture.field.value, "Keep this mobile draft");
+    assert.equal(fixture.contextText.textContent, "old");
+    assert.equal(fixture.history.children.length, 2);
+    assert.equal(fixture.service.state.active, "model");
+    assert.equal(fixture.panel.style.props["--ai-panel-height"], undefined);
+    assert.ok(fixture.doc.activeElement !== fixture.field);
 });

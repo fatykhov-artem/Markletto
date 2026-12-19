@@ -1,5 +1,5 @@
 import {appendBlock, dispatchBlockChange, insertBlock, moveBlock, removeBlock} from "./blocks.mjs";
-import {isMobileView} from "./mobile.mjs";
+import {isMobileView, trapFocus} from "./mobile.mjs";
 
 export function matchesBlockQuery(label, shortcut, query) {
     const needle = String(query || "").trim().toLowerCase();
@@ -35,6 +35,7 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     const grip = handles.querySelector("[data-drag-block]");
     const remove = handles.querySelector("[data-delete-block]");
     const menu = shell.querySelector(".block-picker");
+    const menuClose = menu.querySelector("[data-close-block-picker]");
     const filterInput = menu.querySelector(".block-filter input");
     const filterRows = [...menu.querySelectorAll(".block-option")];
     const filterGroups = [...menu.querySelectorAll(".block-group")];
@@ -190,12 +191,22 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
 
     function closeMenu(restoreFocus) {
         if (!menuAnchor) return;
+        const restoreEditor = menuAnchor.editorFocused;
         if (restoreFocus && !mobile()) hovered = view.dom.children[menuAnchor.index] || null;
         menuAnchor = null;
         menu.hidden = true;
+        menu.setAttribute("aria-modal", "false");
         if (backdrop) backdrop.hidden = true;
         setExpanded(false);
-        if (restoreFocus) menuTrigger?.focus({preventScroll: true});
+        if (restoreFocus) {
+            if (mobile() && restoreEditor) {
+                // The toolbar is hidden while the modal sheet owns focus;
+                // returning to the editor restores its toolbar as well.
+                view.focus?.();
+            } else {
+                menuTrigger?.focus({preventScroll: true});
+            }
+        }
     }
 
     function openMenu(trigger, _fromKeyboard = false) {
@@ -210,15 +221,27 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         const index = isMobile ? (active ? lastActiveIndex : view.state.doc.childCount - 1) : blockIndex(targetBlock());
         if (index < 0 || index >= view.state.doc.childCount) return;
         menuTrigger = trigger;
-        menuAnchor = {index, doc: view.state.doc, append: isMobile && !active};
+        menuAnchor = {index, doc: view.state.doc, append: isMobile && !active,
+            editorFocused: isMobile && hasEditorFocus()};
         menu.hidden = false;
+        menu.setAttribute("aria-modal", String(isMobile));
         setExpanded(true);
         if (backdrop) backdrop.hidden = !isMobile;
         if (filterInput) filterInput.value = "";
         filterBlocks();
         updateHandles();
         if (scrollBox) scrollBox.scrollTop = 0;
-        filterInput?.focus({preventScroll: true});
+        if (isMobile) {
+            // Opening the block sheet must not summon the on-screen keyboard.
+            const activeElement = page.activeElement;
+            if (activeElement && activeElement !== menu &&
+                (view.dom.contains(activeElement) || activeElement.closest?.(".cm-content"))) {
+                activeElement.blur?.();
+            }
+            menu.focus({preventScroll: true});
+        } else {
+            filterInput?.focus({preventScroll: true});
+        }
     }
 
     menu.tabIndex = -1;
@@ -288,8 +311,14 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
                 first.click();
             }
         } else if (event.key === "Tab") {
-            closeMenu(true);
+            if (mobile()) trapFocus(menu, event);
+            else closeMenu(true);
         }
+    });
+    menuClose?.addEventListener("click", () => {
+        if (!menuAnchor) return;
+        closeMenu(true);
+        updateHandles();
     });
 
     const stopBackdropScroll = event => event.preventDefault();
@@ -396,10 +425,21 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         indicator.hidden = false;
     }
 
+    function visibleViewport() {
+        const visual = win.visualViewport;
+        const height = Number.isFinite(visual?.height) && visual.height > 0
+            ? visual.height : page.documentElement.clientHeight;
+        const top = Number.isFinite(visual?.offsetTop) ? visual.offsetTop : 0;
+        const width = Number.isFinite(visual?.width) && visual.width > 0
+            ? visual.width : page.documentElement.clientWidth;
+        return {top, height, width};
+    }
+
     function tick(now) {
         frame = null;
         if (!drag?.started) return;
-        const velocity = edgeVelocity(drag.y, page.documentElement.clientHeight);
+        const viewport = visibleViewport();
+        const velocity = edgeVelocity(drag.y - viewport.top, viewport.height);
         if (!velocity) {
             previousFrame = null;
             return;
@@ -412,7 +452,7 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     }
 
     function scheduleScroll() {
-        if (frame === null && edgeVelocity(drag.y, page.documentElement.clientHeight)) {
+        if (frame === null && edgeVelocity(drag.y - visibleViewport().top, visibleViewport().height)) {
             frame = win.requestAnimationFrame(tick);
         }
     }
@@ -463,8 +503,9 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     grip.addEventListener("pointerup", event => {
         if (!drag || drag.id !== event.pointerId) return;
         drag.y = event.clientY;
-        finishDrag(event.clientX >= 0 && event.clientX < page.documentElement.clientWidth &&
-            event.clientY >= 0 && event.clientY <= page.documentElement.clientHeight);
+        const viewport = visibleViewport();
+        finishDrag(event.clientX >= 0 && event.clientX < viewport.width &&
+            event.clientY >= viewport.top && event.clientY <= viewport.top + viewport.height);
     });
     for (const type of ["pointercancel", "lostpointercapture"]) {
         grip.addEventListener(type, event => {

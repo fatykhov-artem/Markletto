@@ -30,8 +30,15 @@ async function loadWorker() {
                         export async function deleteModelWasmInCache(id) { deletes().push(["wasm", id]); }
                         export class MLCEngine {
                             constructor() { globalThis.__workerEngine = this; this.interrupts = 0; }
-                            setInitProgressCallback() {}
-                            async reload(id) { this.loaded = id; }
+                            setInitProgressCallback(callback) { this.progressCallback = callback; }
+                            async reload(id) {
+                                await this.unload();
+                                this.unloaded = undefined;
+                                if (globalThis.__workerLoadBefore) await globalThis.__workerLoadBefore(this, id);
+                                if (globalThis.__workerLoadError) throw globalThis.__workerLoadError;
+                                this.loaded = id;
+                            }
+                            getLLMStates() { return ["model", {}, {}]; }
                             async unload() { this.unloaded = true; }
                             async interruptGenerate() { this.interrupts++; }
                             get chat() { return {completions: {create: request => globalThis.__workerCreate(request)}}; }
@@ -56,6 +63,9 @@ async function loadWorker() {
     // A unique suffix busts the ESM cache so each test gets a fresh worker module.
     const source = `${result.outputFiles[0].text}\n// harness ${++loads}\n`;
     globalThis.__workerDeletes = [];
+    globalThis.__workerProgress = [];
+    globalThis.__workerLoadError = null;
+    globalThis.__workerLoadBefore = null;
     const listeners = [];
     const waiting = new Map();
     let nextId = 0;
@@ -64,12 +74,16 @@ async function loadWorker() {
             if (type === "message") listeners.push(listener);
         },
         postMessage(message) {
+            if (message.type === "progress") {
+                globalThis.__workerProgress.push({id: message.id, value: message.value});
+                return;
+            }
             const request = waiting.get(message.id);
-            if (!request || message.type === "progress") return;
+            if (!request) return;
             waiting.delete(message.id);
             clearTimeout(request.timer);
             if (message.type === "result") request.resolve(message.value);
-            else request.reject(Object.assign(new Error("worker error"), {code: message.value}));
+            else request.reject(Object.assign(new Error("worker error"), {code: message.value, meta: message.meta}));
         },
     };
     await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
@@ -275,6 +289,103 @@ test("worker does not report success when only tensor-cache remains", async () =
     assert.equal(await call("deleteModel", [model.id]), false);
     assert.equal(cache.entries.has(`webllm/model|${model.base}tensor-cache.json`), true);
     delete globalThis.self.caches;
+});
+
+test("worker classifies load failures with model, stage and exception diagnostics", async () => {
+    const {call, ids} = await loadWorker();
+    const cases = [
+        [new DOMException("Failed to execute 'add' on 'Cache': Quota exceeded.", "QuotaExceededError"), "storage"],
+        [new TypeError("Failed to fetch"), "network"],
+        [new TypeError("Cache.add() encountered a network error"), "network"],
+        [Object.assign(new Error("The WebGPU device was lost while loading the model. This issue often occurs due to running out of memory (OOM)."),
+            {name: "DeviceLostError"}), "gpu-lost"],
+        [new Error("Out of memory allocating WebGPU buffer"), "gpu-oom"],
+        [new Error("Cannot fetch https://example.invalid/model"), "cache"],
+    ];
+    for (const [error, code] of cases) {
+        globalThis.__workerLoadError = error;
+        try {
+            await assert.rejects(call("load", [ids[0]]), rejected => {
+                assert.equal(rejected.code, code);
+                assert.equal(rejected.meta.modelId, ids[0]);
+                assert.equal(rejected.meta.webllmVersion, "0.2.89");
+                assert.equal(rejected.meta.stage, "downloading");
+                assert.equal(rejected.meta.workerState.active, null);
+                assert.equal(rejected.meta.exception.name, error.name);
+                assert.match(rejected.meta.exception.message, /Quota|fetch|network|device|memory|Cannot/);
+                return true;
+            });
+        } finally {
+            globalThis.__workerLoadError = null;
+        }
+    }
+});
+
+test("worker separates download progress from cache loading and GPU initialization", async () => {
+    const {call, ids} = await loadWorker();
+    globalThis.__workerLoadBefore = async current => {
+        const report = (progress, text) => current.progressCallback?.({progress, text});
+        report(0, "Start to fetch params");
+        report(0.4, "Fetching param cache[1/2]: 40MB fetched. 40% completed, 1 secs elapsed.");
+        report(0.9, "Fetching param cache[2/2]: 90MB fetched. 90% completed, 2 secs elapsed.");
+        // WebLLM 0.2.89 resets progress to zero for the cache loading phase.
+        report(0.2, "Loading model from cache[1/2]: 20MB loaded. 20% completed, 2 secs elapsed.");
+        report(0.6, "Loading GPU shader modules[1/2]: 50% completed, 3 secs elapsed.");
+        report(1, "Finish loading on WebGPU");
+    };
+    try {
+        await call("load", [ids[0]]);
+    } finally {
+        globalThis.__workerLoadBefore = null;
+    }
+    const events = globalThis.__workerProgress
+        .map(entry => entry.value)
+        .filter(value => value && typeof value === "object" && "phase" in value);
+    assert.deepEqual(events, [
+        {phase: "downloading"},
+        {phase: "downloading", progress: 0},
+        {phase: "downloading", progress: 0.4},
+        {phase: "downloading", progress: 0.9},
+        {phase: "initializing"},
+        {phase: "initializing"},
+        {phase: "initializing"},
+    ]);
+});
+
+test("worker reports initialization failures and never marks an aborted load active", async () => {
+    const {call, engine, ids} = await loadWorker();
+    globalThis.__workerLoadBefore = async current => {
+        current.progressCallback?.({progress: 0.4, text: "Loading model from cache[1/2]: 10MB loaded."});
+        throw new Error("Pipeline compilation failed");
+    };
+    try {
+        await assert.rejects(call("load", [ids[0]]), rejected => {
+            assert.equal(rejected.code, "init");
+            assert.equal(rejected.meta.stage, "initializing");
+            assert.equal(rejected.meta.lastProgress, 0.4);
+            return true;
+        });
+    } finally {
+        globalThis.__workerLoadBefore = null;
+    }
+    assert.equal(engine.loaded, undefined, "failed initialization must not report the model as loaded");
+
+    // WebLLM resolves reload() after an internal AbortError caused by device loss.
+    globalThis.__workerLoadBefore = async current => { await current.unload(); };
+    try {
+        await assert.rejects(call("load", [ids[0]]), rejected => rejected.code === "gpu-lost");
+    } finally {
+        globalThis.__workerLoadBefore = null;
+    }
+    globalThis.__workerLoadError = Object.assign(new Error("aborted"), {name: "AbortError"});
+    try {
+        await assert.rejects(call("load", [ids[0]]), rejected => rejected.code === "cancelled");
+    } finally {
+        globalThis.__workerLoadError = null;
+    }
+    // A subsequent successful load works and ignores WebLLM's internal unload() at start.
+    assert.equal(await call("load", [ids[0]]), undefined);
+    assert.equal(engine.loaded, ids[0]);
 });
 
 test("worker reports failure if WebLLM deletion throws and direct cleanup cannot remove leftovers", async () => {

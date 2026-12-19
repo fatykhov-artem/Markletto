@@ -97,8 +97,10 @@ async def test_editor_keeps_only_the_three_primary_controls(client):
         "publish-button", "editor-ai", "editor-theme",
     ]
     assert "editor-top-controls" not in page.text and "control-row" not in page.text
+    without_link_popover = re.sub(r'<section class="link-popover"[\s\S]*?</section>', "", page.text)
+    assert "Copy link" not in without_link_popover
     for obsolete in (
-        "Article tools", "Preview", "New article", "Copy link",
+        "Article tools", "Preview", "New article",
         'id="draft-preview"', "data-preview-url",
         "data-image-upload-path", "js/article.js", 'id="ai-prompt"',
     ):
@@ -138,7 +140,7 @@ async def test_editor_mounts_inline_upload_and_hidden_format_toolbar(client):
     assert 'role="toolbar" aria-label="Text formatting" hidden' in page.text
     assert re.findall(r'data-mark="([^"]+)"', page.text) == ["strong", "em", "strike", "underline", "link"]
     assert re.findall(r'data-block-style="([^"]+)"', page.text) == ["paragraph", "h1", "h2", "h3", "h4"]
-    toolbar = re.search(r'<div class="floating-toolbar"[\s\S]*?<div class="editor-link"', page.text)[0]
+    toolbar = re.search(r'<div class="floating-toolbar"[\s\S]*?<section class="link-popover"', page.text)[0]
     assert re.findall(r'data-label="([^"]+)"', toolbar) == [
         "Paragraph", "Heading 1", "Heading 2", "Heading 3", "Heading 4",
     ]
@@ -191,7 +193,10 @@ async def test_editor_exposes_mobile_controls_and_modals_without_duplicate_ids(c
     assert 'viewport-fit=cover' in page.text
     assert 'data-mobile-add-block' in page.text
     assert 'data-delete-block' in page.text and 'aria-label="Delete block"' in page.text
-    assert 'data-cancel-link' in page.text
+    assert 'data-link-form' in page.text and 'data-link-input' in page.text
+    assert 'placeholder="Paste a link..."' in page.text
+    assert 'data-copy-link' in page.text and 'data-edit-link' in page.text
+    assert 'data-open-link' in page.text and 'data-unlink-link' in page.text
     assert 'data-add-menu-backdrop' in page.text and 'data-prompt-backdrop' in page.text
     controls = re.search(r'<nav class="bottom-navigation"[\s\S]*?</nav>', page.text)[0]
     assert re.findall(r'<button\b[^>]*\bid="([^"]+)"', controls) == [
@@ -372,6 +377,27 @@ async def test_markdown_preview_supports_required_formatting(client):
         "<p>End<br>\n</p>",
         "<blockquote>", "<ol>", "<ul>", 'href="https://example.test/"',
         "<table>", "<pre><code", "&lt;x&gt;",
+    ):
+        assert html in response.text
+
+
+@pytest.mark.anyio
+async def test_markdown_preview_renders_multi_block_overlapping_formatting(client):
+    source = (
+        "**First paragraph.**\n\n"
+        "* **Bullet one**\n* **Bullet two**\n\n"
+        "1. _first **item**_\n\n"
+        "> _two **words**_ **rest**\n"
+    )
+    response = await client.post("/preview", json={"markdown": source})
+    assert response.status_code == 200
+    for html in (
+        "<p><strong>First paragraph.</strong></p>",
+        "<li><strong>Bullet one</strong></li>",
+        "<li><strong>Bullet two</strong></li>",
+        "<li><em>first <strong>item</strong></em></li>",
+        "<blockquote>",
+        "<em>two <strong>words</strong></em> <strong>rest</strong>",
     ):
         assert html in response.text
 

@@ -337,3 +337,237 @@ test("cache recovery evicts only the pinned artifact actually rejected by WebLLM
     assert.equal(await evictRejectedArtifact(caches, model.id, config), true);
     assert.deepEqual(calls, [["webllm/config", config]]);
 });
+
+test("temporary network errors retry on fresh workers with bounded delay and recover", async () => {
+    const {createModelService} = await import("../../app/editor/ai/model-service.mjs");
+    const delays = [];
+    const closed = [];
+    let created = 0;
+    let service;
+    service = createModelService({
+        models, checkCompatibility: async () => {}, retryDelays: [10, 20],
+        sleep: async ms => {
+            delays.push({ms, phase: service.state.phase, ready: service.state.ready, retrying: service.state.retrying});
+        },
+        createRuntime: () => {
+            const attempt = created++;
+            return {
+                async load(id, progress) {
+                    progress({phase: "downloading", progress: 0.25});
+                    if (attempt < 2) {
+                        throw Object.assign(new Error("Failed to fetch"), {
+                            code: "network",
+                            details: {
+                                modelId: id, webllmVersion: "0.2.89", stage: "downloading",
+                                lastProgress: 0.25, durationMs: 100,
+                                exception: {name: "TypeError", message: "Failed to fetch"},
+                                workerState: {busy: true, active: null, cancelled: false, aborted: false},
+                            },
+                        });
+                    }
+                },
+                async unload() {}, close() { closed.push(attempt); },
+            };
+        },
+    });
+    assert.equal(await service.save("small"), true);
+    assert.equal(created, 3);
+    assert.deepEqual(delays.map(item => item.ms), [10, 20]);
+    assert.ok(delays.every(item => !item.ready && item.retrying && item.phase === "downloading"));
+    assert.deepEqual(closed, [0, 1]);
+    assert.equal(service.state.ready, true);
+    assert.equal(service.state.active, "small");
+    assert.equal(service.state.phase, "ready");
+    assert.equal(service.state.errorCode, null);
+});
+
+test("exhausted network retries report a network failure with secret-free diagnostics", async () => {
+    const {createModelService} = await import("../../app/editor/ai/model-service.mjs");
+    const warnings = [];
+    let attempts = 0;
+    const service = createModelService({
+        models, checkCompatibility: async () => {}, retryDelays: [0],
+        readStorageEstimate: async () => ({quota: 8e9, usage: 5e9}),
+        logger: {warn: (...args) => warnings.push(args)},
+        createRuntime: () => ({
+            async load(id, progress) {
+                attempts++;
+                progress({phase: "downloading", progress: 0.3});
+                throw Object.assign(new Error("Failed to fetch"), {
+                    code: "network",
+                    details: {
+                        modelId: id, webllmVersion: "0.2.89", stage: "downloading",
+                        lastProgress: 0.3, durationMs: 321,
+                        exception: {name: "TypeError", message: "Failed to fetch"},
+                        workerState: {busy: true, active: null, cancelled: false, aborted: false},
+                    },
+                });
+            },
+            async unload() {}, close() {},
+        }),
+    });
+    assert.equal(await service.save("small"), false);
+    assert.equal(attempts, 2);
+    assert.equal(service.state.ready, false);
+    assert.equal(service.state.active, null);
+    assert.equal(service.state.phase, "error");
+    assert.equal(service.state.errorCode, "network");
+    assert.equal(service.state.errorTitle, "Network error");
+    assert.match(service.state.error, /network error/i);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(warnings.length, 1);
+    const [label, entry] = warnings[0];
+    assert.equal(label, "Markletto local AI failure");
+    assert.equal(entry.modelId, "small");
+    assert.equal(entry.webllmVersion, "0.2.89");
+    assert.equal(entry.stage, "downloading");
+    assert.equal(entry.lastProgress, 0.3);
+    assert.equal(entry.quota, 8e9);
+    assert.equal(entry.usage, 5e9);
+    assert.equal(entry.durationMs, 321);
+    assert.equal(entry.errorCode, "network");
+    assert.equal(entry.exception.name, "TypeError");
+    assert.equal(entry.workerState.active, null);
+});
+
+test("non-network model failures keep their own category and are not retried", async () => {
+    const {createModelService, MODEL_ERROR_MESSAGES} = await import("../../app/editor/ai/model-service.mjs");
+    const expectations = [
+        ["storage", "Browser storage is full"],
+        ["stalled", "Download stalled"],
+        ["gpu-oom", "Not enough GPU memory"],
+        ["gpu-lost", "GPU device lost"],
+        ["init", "Model initialization failed"],
+        ["cache", "Model cache error"],
+        ["unknown", "Couldn't load this model"],
+    ];
+    for (const [code, title] of expectations) {
+        let attempts = 0;
+        const service = createModelService({
+            models, checkCompatibility: async () => {},
+            logger: {warn() {}},
+            createRuntime: () => ({
+                async load() {
+                    attempts++;
+                    throw Object.assign(new Error("failure"), {code});
+                },
+                async unload() {}, close() {},
+            }),
+        });
+        assert.equal(await service.save("small"), false, code);
+        assert.equal(attempts, 1, code);
+        assert.equal(service.state.ready, false);
+        assert.equal(service.state.active, null);
+        assert.equal(service.state.errorCode, code);
+        assert.equal(service.state.errorTitle, title);
+        assert.equal(service.state.error, MODEL_ERROR_MESSAGES[code].message);
+    }
+});
+
+test("connectWorker keeps long loads alive while progress arrives and reports stalled downloads", async () => {
+    const {connectWorker} = await import("../../app/editor/ai/worker-client.mjs");
+    class ProgressWorker extends EventTarget {
+        constructor() {
+            super();
+            this.timer = null;
+            this.terminated = false;
+        }
+        postMessage({id, type}) {
+            if (type !== "load") return;
+            let count = 0;
+            this.timer = setInterval(() => {
+                count++;
+                this.dispatchEvent(new MessageEvent("message", {data: {id, type: "progress", value: {phase: "downloading", progress: count / 10}}}));
+                if (count >= 6) {
+                    clearInterval(this.timer);
+                    this.timer = null;
+                    this.dispatchEvent(new MessageEvent("message", {data: {id, type: "result"}}));
+                }
+            }, 8);
+        }
+        terminate() {
+            this.terminated = true;
+            if (this.timer) clearInterval(this.timer);
+        }
+    }
+    const progressing = new ProgressWorker();
+    const runtime = connectWorker(progressing, () => {}, 25);
+    await runtime.load("small");
+    assert.equal(progressing.terminated, false);
+
+    class SilentWorker extends EventTarget {
+        postMessage() {}
+        terminate() { this.terminated = true; }
+    }
+    const silent = new SilentWorker();
+    let fatal = null;
+    const stalled = connectWorker(silent, error => { fatal = error; }, 20);
+    await assert.rejects(stalled.load("small"), error =>
+        error.code === "stalled" && /stalled|timed out/i.test(error.message));
+    assert.equal(silent.terminated, true);
+    assert.equal(fatal?.code, "stalled");
+});
+
+test("stalled timeout during initialization is reported as initialization failure", async () => {
+    const {createModelService} = await import("../../app/editor/ai/model-service.mjs");
+    const service = createModelService({
+        models, checkCompatibility: async () => {}, logger: {warn() {}},
+        createRuntime: () => ({
+            async load(id, progress) {
+                progress({phase: "initializing"});
+                throw Object.assign(new Error("The model download stalled (worker timed out)."), {code: "stalled"});
+            },
+            async unload() {}, close() {},
+        }),
+    });
+    assert.equal(await service.save("small"), false);
+    assert.equal(service.state.ready, false);
+    assert.equal(service.state.errorCode, "stalled");
+    assert.equal(service.state.errorTitle, "Model initialization failed");
+    assert.match(service.state.error, /initialization stopped making progress/i);
+});
+
+test("model service assigns a monotonic attempt id to each load and keeps it through phases", async () => {
+    const {service} = await setup();
+    const seen = [];
+    service.subscribe(state => seen.push({phase: state.phase, progress: state.progress, attempt: state.attempt}));
+    assert.equal(seen.at(-1).attempt, 0);
+    seen.length = 0;
+    await service.save("small");
+    assert.deepEqual(seen.map(item => item.phase), ["initializing", "downloading", "initializing", "ready"]);
+    assert.ok(seen.every(item => item.attempt === 1), `first load attempt: ${JSON.stringify(seen)}`);
+    seen.length = 0;
+    await service.save("large");
+    assert.ok(seen.length > 0);
+    assert.ok(seen.every(item => item.attempt === 2), `second load attempt: ${JSON.stringify(seen)}`);
+});
+
+test("model service keeps attempt on error and increments it on retry", async () => {
+    const {createModelService} = await import("../../app/editor/ai/model-service.mjs");
+    let failures = 1;
+    const service = createModelService({
+        models, checkCompatibility: async () => {},
+        createRuntime: () => ({
+            async load() {
+                if (failures > 0) {
+                    failures--;
+                    throw Object.assign(new Error("broken init"), {code: "init"});
+                }
+            },
+            async unload() {}, close() {},
+        }),
+        logger: {warn() {}},
+    });
+    const seen = [];
+    service.subscribe(state => seen.push({phase: state.phase, attempt: state.attempt}));
+    assert.equal(await service.save("small"), false);
+    assert.equal(service.state.phase, "error");
+    assert.equal(service.state.attempt, 1);
+    assert.ok(seen.filter(item => item.phase !== "idle").every(item => item.attempt === 1));
+    seen.length = 0;
+    assert.equal(await service.save("small"), true);
+    assert.equal(service.state.phase, "ready");
+    assert.equal(service.state.attempt, 2);
+    assert.ok(seen.length > 0 && seen.every(item => item.attempt === 2));
+});
