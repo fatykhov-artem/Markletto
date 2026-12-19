@@ -4,7 +4,7 @@ All notable changes to Markletto are documented in this file.
 
 ## [Unreleased]
 
-## [0.0.1] - 2026-12-19
+## [0.0.1] - 2026-12-20
 
 First public MVP release.
 
@@ -13,6 +13,7 @@ First public MVP release.
 - Prebuilt release Docker image, local HTTP Quick Start on `http://localhost:8000`, and automatic first-run secret/database configuration.
 - Production Compose deployment with isolated PostgreSQL, persistent volumes, configurable resource limits, and HTTPS reverse-proxy support.
 - Semantic version validation, GitHub Actions CI and release workflows, GHCR image publishing, and Docker Compose OCI artifact publishing foundations.
+- Cross-platform favicon and web app icons (SVG, PNG, ICO, Apple Touch Icon, and web app manifest) shared by the editor and published articles.
 - Registration-free Markdown editor and permanent public article pages.
 - ProseMirror visual editor with block insertion/reordering, formatting toolbar, tables, images, and Markdown round-tripping.
 - Fenced code blocks with language selection, syntax highlighting, collapse/expand, copy, and editor height controls.
