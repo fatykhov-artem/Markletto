@@ -32,7 +32,9 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
         created = await owner.post("/articles", json=data, headers=WRITE_HEADERS)
         assert created.status_code == 201
         public = created.headers["location"]
+        api = "/articles" + public
         public_id = UUID(public.rsplit("/", 1)[-1])
+        assert public == f"/{public_id}" and "/articles/" not in public
         token = owner.cookies[COOKIE]
 
         page = await reader.get(public)
@@ -63,9 +65,9 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
         canonical = f'<link rel="canonical" href="{app.state.public_origin + public}">'
         assert canonical in page.text and canonical in light.text
         assert 'data-theme="dark"' in (await reader.get(public + "?theme=other")).text
-        assert (await reader.put(public, json=data, headers=WRITE_HEADERS)).status_code == 404
+        assert (await reader.put(api, json=data, headers=WRITE_HEADERS)).status_code == 404
         assert (await reader.post("/author", headers=WRITE_HEADERS)).status_code == 204
-        assert (await reader.put(public, json=data, headers=WRITE_HEADERS)).status_code == 404
+        assert (await reader.put(api, json=data, headers=WRITE_HEADERS)).status_code == 404
         assert "<textarea" not in (await reader.get(public)).text
 
     app = apps()
@@ -98,12 +100,12 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
 
         assert created.headers["etag"] == '"1"'
         changes = {"title": "Changed title", "author_name": "New byline", "markdown": "# Updated\n"}
-        assert (await owner.put(public, json=dict(changes, title="x" * 101), headers=WRITE_HEADERS)).status_code == 422
-        assert (await owner.put(public, json=dict(changes, author_name="x" * 51), headers=WRITE_HEADERS)).status_code == 422
-        assert (await owner.put(public, json=changes)).status_code == 403
+        assert (await owner.put(api, json=dict(changes, title="x" * 101), headers=WRITE_HEADERS)).status_code == 422
+        assert (await owner.put(api, json=dict(changes, author_name="x" * 51), headers=WRITE_HEADERS)).status_code == 422
+        assert (await owner.put(api, json=changes)).status_code == 403
         assert "<h1>First</h1>" in (await reader.get(public)).text
         updated = await owner.put(
-            public, json=changes, headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]}
+            api, json=changes, headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]}
         )
         assert updated.status_code == 204 and updated.headers["etag"] == '"2"'
         visible = await reader.get(public)
@@ -141,6 +143,7 @@ async def test_article_limits_follow_settings_and_preserve_legacy_values(apps, m
         }, headers=WRITE_HEADERS)
         assert created.status_code == 201
         path = created.headers["location"]
+        api = "/articles" + path
         public_id = UUID(path.rsplit("/", 1)[-1])
 
         legacy_title = "Legacy title " * 9 + "kept"  # longer than the configured limit, within DB capacity
@@ -155,7 +158,7 @@ async def test_article_limits_follow_settings_and_preserve_legacy_values(apps, m
             ).one()
         assert len(row.title) > 120 and len(row.author_name) > 60
         assert (await owner.put(
-            path, json={"markdown": "updated"},
+            api, json={"markdown": "updated"},
             headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]},
         )).status_code == 204
         with app.state.engine.connect() as conn:
@@ -191,10 +194,11 @@ async def test_republish_changes_only_fields_submitted_by_the_editor(apps):
         }, headers=WRITE_HEADERS)
         assert created.status_code == 201
         path = created.headers["location"]
+        api = "/articles" + path
         public_id = UUID(path.rsplit("/", 1)[-1])
 
         updated = await owner.put(
-            path, json={"title": "New title"}, headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]}
+            api, json={"title": "New title"}, headers={**WRITE_HEADERS, "If-Match": created.headers["etag"]}
         )
         assert updated.status_code == 204 and updated.headers["etag"] == '"2"'
         with app.state.engine.connect() as conn:
@@ -205,7 +209,7 @@ async def test_republish_changes_only_fields_submitted_by_the_editor(apps):
         assert (row.title, row.author_name, row.markdown) == ("New title", byline, source)
 
         updated = await owner.put(
-            path, json={"markdown": ""}, headers={**WRITE_HEADERS, "If-Match": updated.headers["etag"]}
+            api, json={"markdown": ""}, headers={**WRITE_HEADERS, "If-Match": updated.headers["etag"]}
         )
         assert updated.status_code == 204 and updated.headers["etag"] == '"3"'
         with app.state.engine.connect() as conn:
@@ -266,7 +270,8 @@ async def test_first_publish_key_makes_retries_idempotent_and_recovers_a_lost_co
         assert 'id="draft-title"' in (await fresh.get(location)).text
         assert 'id="draft-title"' not in (await owner.get(location)).text
         updated = await fresh.put(
-            location, json={"markdown": "# Edited"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
+            "/articles" + location, json={"markdown": "# Edited"},
+            headers={**WRITE_HEADERS, "If-Match": '"1"'},
         )
         assert updated.status_code == 204
 
@@ -323,16 +328,17 @@ async def test_republish_version_conflict_preserves_other_tab_changes(apps):
         )
         assert created.status_code == 201
         path = created.headers["location"]
+        api = "/articles" + path
         token = owner.cookies[COOKIE]
         async with browser(manager, cookies={COOKIE: token}) as second:
             first_update = await owner.put(
-                path, json={"title": "First tab"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
+                api, json={"title": "First tab"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
             )
             assert first_update.status_code == 204 and first_update.headers["etag"] == '"2"'
-            missing = await second.put(path, json={"author_name": "No version"}, headers=WRITE_HEADERS)
+            missing = await second.put(api, json={"author_name": "No version"}, headers=WRITE_HEADERS)
             assert missing.status_code == 428
             conflict = await second.put(
-                path, json={"author_name": "Second tab"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
+                api, json={"author_name": "Second tab"}, headers={**WRITE_HEADERS, "If-Match": '"1"'}
             )
             assert conflict.status_code == 409 and conflict.headers["etag"] == '"2"'
             with app.state.engine.connect() as conn:
@@ -342,7 +348,7 @@ async def test_republish_version_conflict_preserves_other_tab_changes(apps):
                 ).one()
             assert (row.title, row.author_name) == ("First tab", "Author")
             retried = await second.put(
-                path, json={"author_name": "Second tab"},
+                api, json={"author_name": "Second tab"},
                 headers={**WRITE_HEADERS, "If-Match": conflict.headers["etag"]},
             )
             assert retried.status_code == 204 and retried.headers["etag"] == '"3"'

@@ -98,6 +98,7 @@ def render_code_block(renderer, tokens, idx, options, env):
 
 
 _parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+_image_parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
 _description_parser = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
 _highlighted_parser = (
     MarkdownIt("commonmark", {"html": False, "highlight": highlight_fence})
@@ -232,13 +233,20 @@ def filter_attribute(tag: str, attr: str, value: str) -> str | None:
     return image_src(value) if (tag, attr) == ("img", "src") else value
 
 
-def image_urls(source: str) -> Iterator[str]:
-    for token in _parser.parse(source):
+def image_details(source: str) -> Iterator[tuple[str, str]]:
+    """Yield safe image sources with their alt text or caption in document order."""
+    for token in _image_parser.parse(source):
         for child in token.children or ():
             if child.type == "image":
                 src = image_src(child.attrGet("src") or "")
                 if src is not None:
-                    yield src
+                    description = (child.content or "").strip() or (child.attrGet("title") or "").strip()
+                    yield src, " ".join(description.split())
+
+
+def image_urls(source: str) -> Iterator[str]:
+    for src, _ in image_details(source):
+        yield src
 
 
 def markdown_description(source: str) -> str:

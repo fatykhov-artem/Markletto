@@ -536,6 +536,32 @@ test("an in-flight save blocks duplicate submissions", async () => {
     assert.equal(editor.disabled(), true);
 });
 
+test("short public URLs update the address while saves use the articles API", async () => {
+    const calls = [];
+    const shortPath = "/public-id";
+    const editor = openEditor({
+        locks: {request: (_name, run) => run()},
+        fetch: async (url, options) => {
+            calls.push([url, options]);
+            return options.method === "POST"
+                ? createResponse(shortPath, 201, 1)
+                : createResponse(shortPath, 204, 2);
+        },
+    });
+    editor.change("title", "New");
+    await editor.publish();
+    assert.equal(editor.href(), origin + shortPath);
+    assert.equal(editor.scope(), `article:${shortPath}`);
+    assert.equal(calls[0][1].method, "POST");
+    editor.change("markdown", "# Updated");
+    await editor.publish();
+    assert.equal(calls[1][0], "/articles/public-id");
+    assert.equal(calls[1][1].method, "PUT");
+    assert.equal(calls[1][1].headers["If-Match"], '"1"');
+    assert.deepEqual(JSON.parse(calls[1][1].body), {markdown: "# Updated"});
+    assert.equal(editor.href(), origin + shortPath);
+});
+
 test("first publications serialize across tabs and fail closed without Web Locks", async () => {
     let tail = Promise.resolve();
     let count = 0;

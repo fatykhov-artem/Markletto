@@ -129,7 +129,13 @@ test("toolbar markup follows the FEAT-008 order, block picker and icon-only AI c
     assert.match(toolbar, /data-type-label>Paragraph<\/span>/);
     assert.equal(toolbar.includes("Inline code"), false);
     assert.equal(toolbar.includes("data-mark=\"code\""), false);
-    const labels = [...toolbar.matchAll(/\("(paragraph|h[1-4])", "([^"]+)", "([^"]+)"\)/g)]
+    assert.ok(!toolbar.includes('id="editor-block-type-menu"'), "type menu must stay outside the scrollable toolbar");
+    const typeMenuStart = template.indexOf('<div class="type-menu" id="editor-block-type-menu"');
+    const typeMenu = template.slice(typeMenuStart, template.indexOf('<div class="format-more-menu"', typeMenuStart));
+    assert.ok(typeMenuStart > template.indexOf('<section class="link-popover"'));
+    assert.ok(template.indexOf('<div class="visual-editor-shell"') < typeMenuStart);
+    assert.ok(typeMenuStart < template.indexOf('<div class="format-more-menu"'));
+    const labels = [...typeMenu.matchAll(/\("(paragraph|h[1-4])", "([^"]+)", "([^"]+)"\)/g)]
         .map(match => match[2]);
     assert.deepEqual(labels, ["Paragraph", "Heading 1", "Heading 2", "Heading 3", "Heading 4"]);
     const marks = [...toolbar.matchAll(/\("(strong|em|strike|underline|link)", "[^"]+", "[^"]+"\)/g)]
@@ -161,9 +167,13 @@ test("formatting toolbar uses original Lucide symbols and shared theme-aware sty
     assert.equal(template.includes("M13 4v16M17 4v16M19 4H9a5 5 0 0 0 0 10h4"), false);
     assert.match(css, /\.mk-ui \.floating-toolbar \{[\s\S]*--toolbar-bg: #242424;[\s\S]*--toolbar-border: #3b3b3b;[\s\S]*--toolbar-active: #414141;/);
     assert.match(css, /\.mk-ui\[data-theme="light"\] \.floating-toolbar \{[\s\S]*--toolbar-bg: #f8f8f8;[\s\S]*--toolbar-active: #dedede;/);
-    assert.match(css, /\.mk-ui \.type-menu \{[\s\S]*position: absolute;[\s\S]*top: calc\(100% \+ 10px\);/);
-    assert.match(css, /\.mk-ui \.type-menu\[data-placement="top"\]/);
+    assert.match(css, /\.mk-ui \.type-menu \{[\s\S]*--toolbar-bg: #242424;[\s\S]*--toolbar-border: #3b3b3b;[\s\S]*position: fixed;[\s\S]*z-index: 39;/);
+    assert.match(css, /\.mk-ui\[data-theme="light"\] \.type-menu \{[\s\S]*--toolbar-bg: #f8f8f8;[\s\S]*--toolbar-border: #dcdcdc;/);
+    assert.match(css, /\.mk-ui \.type-menu button \{[\s\S]*display: flex;[\s\S]*align-items: center;[\s\S]*border: 0;[\s\S]*background: transparent;/);
+    assert.match(css, /\.mk-ui \.type-menu button:hover:not\(:disabled\) \{ background: var\(--toolbar-hover\); \}/);
+    assert.match(css, /\.mk-ui \.type-menu svg \{[\s\S]*width: 18px;[\s\S]*height: 18px;[\s\S]*fill: none;[\s\S]*stroke: currentColor;[\s\S]*stroke-width: 1\.7;/);
     assert.match(css, /\.mk-ui \.type-menu button\[aria-checked="true"\] \.check \{ visibility: visible; \}/);
+    assert.ok(!css.includes(".mk-ui .floating-toolbar .type-menu"));
     assert.match(css, /\.mk-ui \.floating-toolbar button\[aria-pressed="true"\][\s\S]*background: var\(--toolbar-active\);/);
     assert.match(css, /\.mk-ui \.floating-toolbar \.format-ai:hover,[\s\S]*background: transparent;/);
     assert.match(css, /\.mk-ui \.floating-toolbar \.format-ai:is\(:hover, :focus-visible\) > svg \{ stroke: url\(#i-ai-gradient\); \}/);
@@ -300,6 +310,27 @@ test("partial emphasis inside an existing bold word remains representable", asyn
     }
 });
 
+test("block style applies to a saved valid selection and restores it", async () => {
+    const {view, TextSelection, format, commands, serializeMarkdown, undo, redo} = await setup("First\n\nSecond");
+    let secondFrom = null;
+    view.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === "Second") secondFrom = pos;
+    });
+    assert.ok(Number.isInteger(secondFrom));
+    const saved = TextSelection.create(view.state.doc, secondFrom, secondFrom + 6);
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 6)));
+    const tr = format.applyBlockStyle(view.state, "h2", saved);
+    assert.ok(tr, "saved selection must still be applicable after current selection moved");
+    commands.dispatchBlockChange(view, tr);
+    assert.equal(serializeMarkdown(view.state.doc), "First\n\n## Second");
+    assert.equal(view.state.selection.from, saved.from);
+    assert.equal(view.state.selection.to, saved.to);
+    undo(view.state, view.dispatch);
+    assert.equal(serializeMarkdown(view.state.doc), "First\n\nSecond");
+    redo(view.state, view.dispatch);
+    assert.equal(serializeMarkdown(view.state.doc), "First\n\n## Second");
+});
+
 test("block type options are disabled only when applying the style is truly impossible", async () => {
     const list = await setup("- Item");
     list.view.dispatch(list.view.state.tr.setSelection(
@@ -317,5 +348,5 @@ test("block type options are disabled only when applying the style is truly impo
         mixed.TextSelection.create(mixed.view.state.doc, 1, mixed.view.state.doc.content.size - 1)));
     assert.equal(mixed.format.blockStyleDisabled(mixed.view.state, "h2"), true, "mixed selection with code block is blocked");
     const formatSource = readFileSync(join(root, "app/editor/format.mjs"), "utf8");
-    assert.match(formatSource, /item\.disabled = blockStyleDisabled\(view\.state, item\.dataset\.blockStyle\);/);
+    assert.match(formatSource, /item\.disabled = blockStyleDisabled\(view\.state, item\.dataset\.blockStyle, selection\);/);
 });

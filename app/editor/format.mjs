@@ -90,8 +90,8 @@ export function activeFormat(state, kind) {
     return formats.has(kind) && hasFormat(selectedText(state), state.schema.marks[kind]);
 }
 
-function blockStyleSelection(state) {
-    const {from, to, empty} = state.selection;
+function blockStyleSelection(state, selection = state.selection) {
+    const {from, to, empty} = selection;
     const {doc} = state;
     const {paragraph, heading, code_block} = state.schema.nodes;
     const blocks = [];
@@ -99,7 +99,7 @@ function blockStyleSelection(state) {
     const serviceTail = (node, parent, index) => parent === doc && index === doc.childCount - 1 &&
         node.type === paragraph && node.childCount === 0;
     if (empty) {
-        const $from = state.selection.$from;
+        const $from = selection.$from;
         const node = $from.parent;
         if (node.type === code_block) return {blocks, blocked: true};
         if (node.type === paragraph || node.type === heading) {
@@ -144,15 +144,15 @@ function isTargetBlock(node, target) {
     return node.type === target.type && (target.attrs === null || node.attrs.level === target.attrs.level);
 }
 
-export function selectionMatchesBlockStyle(state, style) {
+export function selectionMatchesBlockStyle(state, style, selection = state.selection) {
     const target = blockStyleTarget(state, style);
     if (!target) return false;
-    const {blocks, blocked} = blockStyleSelection(state);
+    const {blocks, blocked} = blockStyleSelection(state, selection);
     return !blocked && blocks.length > 0 && blocks.every(({node}) => isTargetBlock(node, target));
 }
 
-export function activeBlockStyle(state) {
-    const node = blockStyleSelection(state).blocks[0]?.node;
+export function activeBlockStyle(state, selection = state.selection) {
+    const node = blockStyleSelection(state, selection).blocks[0]?.node;
     if (node?.type === state.schema.nodes.heading) {
         const level = node.attrs.level;
         return level >= 1 && level <= 6 ? `h${level}` : "paragraph";
@@ -160,16 +160,16 @@ export function activeBlockStyle(state) {
     return "paragraph";
 }
 
-export function blockStyleDisabled(state, style) {
+export function blockStyleDisabled(state, style, selection = state.selection) {
     if (!blockStyles.has(style)) return true;
-    if (selectionMatchesBlockStyle(state, style)) return false;
-    return applyBlockStyle(state, style) === null;
+    if (selectionMatchesBlockStyle(state, style, selection)) return false;
+    return applyBlockStyle(state, style, selection) === null;
 }
 
-export function applyBlockStyle(state, style) {
+export function applyBlockStyle(state, style, selection = state.selection) {
     const target = blockStyleTarget(state, style);
     if (!target) return null;
-    const {blocks, blocked} = blockStyleSelection(state);
+    const {blocks, blocked} = blockStyleSelection(state, selection);
     if (blocked || !blocks.length) return null;
     const tr = state.tr;
     let changed = false;
@@ -179,7 +179,12 @@ export function applyBlockStyle(state, style) {
         tr.setNodeMarkup(at, target.type, target.attrs);
         changed = true;
     }
-    return changed && markdownPreservesDocument(tr.doc) ? tr : null;
+    if (!changed || !markdownPreservesDocument(tr.doc)) return null;
+    if (selection !== state.selection && selection instanceof TextSelection) {
+        try { tr.setSelection(TextSelection.create(tr.doc, selection.from, selection.to)); }
+        catch { /* Keep the mapped selection if positions are no longer valid. */ }
+    }
+    return tr;
 }
 
 function topLevelSelection(state) {
@@ -422,7 +427,8 @@ export function mountFormatting(view, toolbar, promptPanel) {
     const typeTrigger = toolbar.querySelector(".type-trigger");
     const typeLabel = toolbar.querySelector("[data-type-label]");
     const typeIcon = toolbar.querySelector("[data-type-icon]");
-    const typeMenu = toolbar.querySelector(".type-menu");
+    const typeMenu = page.getElementById?.("editor-block-type-menu") ||
+        toolbar.querySelector("#editor-block-type-menu");
     const typeOptions = [...(typeMenu?.querySelectorAll("[data-block-style]") || [])];
     const moreButton = toolbar.querySelector("[data-format-more]");
     const moreMenu = page.getElementById?.("editor-more-menu") || toolbar.querySelector("#editor-more-menu");
@@ -435,6 +441,8 @@ export function mountFormatting(view, toolbar, promptPanel) {
     let copyResetTimer = null;
     let typeMenuOpen = false;
     let keyboardTypeOpen = false;
+    let typeTarget = null;
+    let typePendingTarget = null;
     let moreMenuOpen = false;
     let moreTarget = null;
     let mobileEditorActive = false;
@@ -628,8 +636,8 @@ export function mountFormatting(view, toolbar, promptPanel) {
         return normalized;
     }
 
-    function syncBlockType() {
-        const style = activeBlockStyle(view.state);
+    function syncBlockType(selection = view.state.selection) {
+        const style = activeBlockStyle(view.state, selection);
         const option = typeOptions.find(item => item.dataset.blockStyle === style);
         if (option) {
             if (typeLabel) typeLabel.textContent = option.dataset.label;
@@ -640,17 +648,35 @@ export function mountFormatting(view, toolbar, promptPanel) {
         }
         for (const item of typeOptions) {
             item.setAttribute("aria-checked", String(item.dataset.blockStyle === style));
-            item.disabled = blockStyleDisabled(view.state, item.dataset.blockStyle);
+            item.disabled = blockStyleDisabled(view.state, item.dataset.blockStyle, selection);
         }
+    }
+
+    function captureTypeTarget() {
+        return {doc: view.state.doc, selection: view.state.selection};
+    }
+
+    function typeTargetIsValid(target) {
+        if (!target?.selection) return false;
+        const {doc} = view.state;
+        if (target.doc !== doc) return false;
+        const {from, to} = target.selection;
+        if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from ||
+            to > doc.content.size) return false;
+        try {
+            doc.resolve(from);
+            doc.resolve(to);
+        } catch {
+            return false;
+        }
+        return true;
     }
 
     function placeTypeMenu() {
         if (!typeMenuOpen || !typeMenu || !typeTrigger) return;
-        for (const property of ["left", "top", "position", "width", "max-width", "max-height"]) {
+        for (const property of ["left", "top", "right", "bottom", "position", "width", "max-width", "max-height"]) {
             typeMenu.style.removeProperty(property);
         }
-        typeMenu.removeAttribute("data-placement");
-        typeMenu.removeAttribute("data-align");
         const visual = win.visualViewport;
         const viewport = {
             left: visual?.offsetLeft ?? 0,
@@ -660,50 +686,46 @@ export function mountFormatting(view, toolbar, promptPanel) {
         };
         const margin = 8;
         const gap = 10;
-        typeMenu.style.maxWidth = `${Math.max(0, viewport.width - 2 * margin)}px`;
+        const mobileMode = mobile();
+        const availableWidth = Math.max(0, viewport.width - 2 * margin);
+        typeMenu.style.position = "fixed";
+        typeMenu.style.maxWidth = `${availableWidth}px`;
+        const width = Math.min(mobileMode ? 193 : 188, availableWidth);
+        typeMenu.style.width = `${width}px`;
         const trigger = typeTrigger.getBoundingClientRect();
         const naturalHeight = typeMenu.scrollHeight;
         const spaceBelow = Math.max(0, viewport.top + viewport.height - margin - (trigger.bottom + gap));
         const spaceAbove = Math.max(0, trigger.top - gap - (viewport.top + margin));
         const placeTop = spaceAbove >= naturalHeight || spaceAbove > spaceBelow;
-        if (mobile()) {
-            const width = Math.min(193, Math.max(0, viewport.width - 2 * margin));
-            const available = Math.max(0, Math.floor(placeTop ? spaceAbove : spaceBelow));
-            typeMenu.style.position = "fixed";
-            typeMenu.style.width = `${width}px`;
-            typeMenu.style.maxHeight = `${available}px`;
-            const leftLimit = viewport.left + margin;
-            const rightLimit = viewport.left + viewport.width - margin;
-            const left = Math.max(leftLimit, Math.min(trigger.left, rightLimit - width));
-            const height = Math.min(naturalHeight, available);
-            const top = placeTop
-                ? Math.max(viewport.top + margin, trigger.top - gap - height)
-                : Math.min(viewport.top + viewport.height - margin - height, trigger.bottom + gap);
-            typeMenu.style.left = `${left}px`;
-            typeMenu.style.top = `${top}px`;
-            return;
-        }
-        if (placeTop) typeMenu.dataset.placement = "top";
-        typeMenu.style.maxHeight = `${Math.max(0, Math.floor(placeTop ? spaceAbove : spaceBelow))}px`;
-        const width = Math.min(typeMenu.offsetWidth || 193, Math.max(0, viewport.width - 2 * margin));
+        const available = Math.max(0, Math.floor(placeTop ? spaceAbove : spaceBelow));
+        typeMenu.style.maxHeight = `${available}px`;
+        const height = Math.min(naturalHeight, available);
         const leftLimit = viewport.left + margin;
         const rightLimit = viewport.left + viewport.width - margin;
-        if (trigger.left + width > rightLimit) {
-            if (trigger.right - width >= leftLimit) {
-                typeMenu.dataset.align = "right";
-            } else {
-                typeMenu.style.left = `${Math.max(leftLimit, rightLimit - width) - trigger.left}px`;
+        let left;
+        if (mobileMode) {
+            left = Math.max(leftLimit, Math.min(trigger.left, rightLimit - width));
+        } else {
+            left = trigger.left;
+            if (trigger.left + width > rightLimit) {
+                left = trigger.right - width >= leftLimit ? trigger.right - width : rightLimit - width;
             }
+            left = Math.max(leftLimit, Math.min(left, rightLimit - width));
         }
+        const top = placeTop
+            ? Math.max(viewport.top + margin, trigger.top - gap - height)
+            : Math.min(viewport.top + viewport.height - margin - height, trigger.bottom + gap);
+        typeMenu.style.left = `${left}px`;
+        typeMenu.style.top = `${top}px`;
     }
 
     function closeTypeMenu(restoreFocus = false) {
         if (!typeMenu) return;
         typeMenuOpen = false;
+        typeTarget = null;
+        typePendingTarget = null;
         typeMenu.hidden = true;
-        typeMenu.removeAttribute("data-placement");
-        typeMenu.removeAttribute("data-align");
-        for (const property of ["left", "top", "position", "width", "max-width", "max-height"]) {
+        for (const property of ["left", "top", "right", "bottom", "position", "width", "max-width", "max-height"]) {
             typeMenu.style.removeProperty(property);
         }
         typeTrigger?.setAttribute("aria-expanded", "false");
@@ -789,19 +811,30 @@ export function mountFormatting(view, toolbar, promptPanel) {
         return true;
     }
 
-    function openTypeMenu(focusCurrent = false) {
+    function openTypeMenu(focusCurrent = false, target = null) {
         if (!typeMenu || !typeTrigger) return;
         resetDividerGuard(view);
         closeMoreMenu();
         closeLink();
+        typeTarget = target || captureTypeTarget();
+        typePendingTarget = null;
         typeMenu.hidden = false;
         typeMenuOpen = true;
         typeTrigger.setAttribute("aria-expanded", "true");
+        syncBlockType(typeTarget.selection);
         placeTypeMenu();
         if (focusCurrent) {
             const current = typeOptions.find(item => item.getAttribute("aria-checked") === "true") || typeOptions[0];
             current?.focus({preventScroll: true});
         }
+    }
+
+    function focusKeepsTypeMenu(target) {
+        if (!target) return true;
+        if (typeMenu?.contains(target) || target === typeTrigger) return true;
+        if (!mobile()) return false;
+        return target === page.body || target === page.documentElement ||
+            toolbar.contains(target) || view.dom?.contains?.(target);
     }
 
     function closeLink() {
@@ -874,6 +907,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
             (view.hasFocus?.() || view.dom.contains(page.activeElement))) {
             mobileEditorActive = true;
         }
+        if (typeMenuOpen && tr?.docChanged) closeTypeMenu();
         if (moreMenuOpen && tr?.docChanged) closeMoreMenu(false);
         const {doc, selection} = view.state;
         if (linkTarget) {
@@ -896,7 +930,8 @@ export function mountFormatting(view, toolbar, promptPanel) {
         const parts = selectedText(view.state);
         const active = page.activeElement;
         const toolbarFocus = toolbar.contains(active);
-        const ownsFocus = toolbarFocus || promptPanel?.contains(active) || linkPopover?.contains(active);
+        const ownsFocus = toolbarFocus || typeMenu?.contains(active) || moreMenu?.contains(active) ||
+            promptPanel?.contains(active) || linkPopover?.contains(active);
         const outsideField = active && !view.dom.contains(active) && !ownsFocus &&
             active.matches?.("input, textarea, select");
         const editorActive = !!view.hasFocus?.() || (!!active && view.dom.contains(active));
@@ -923,7 +958,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
             closeLink();
             return;
         }
-        syncBlockType();
+        syncBlockType(typeMenuOpen && typeTarget ? typeTarget.selection : view.state.selection);
         toolbar.dataset.blockKind = toolbarBlockKind();
         for (const button of buttons) {
             const kind = button.dataset.mark;
@@ -1173,6 +1208,10 @@ export function mountFormatting(view, toolbar, promptPanel) {
         else if (event.key === "End") next = enabled.length - 1;
         enabled[next]?.focus({preventScroll: true});
     });
+    typeTrigger?.addEventListener("pointerdown", () => {
+        if (toolbar.hidden) return;
+        typePendingTarget = captureTypeTarget();
+    });
     typeTrigger?.addEventListener("keydown", event => {
         if (event.key === "Enter" || event.key === " ") keyboardTypeOpen = true;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -1181,6 +1220,29 @@ export function mountFormatting(view, toolbar, promptPanel) {
         }
     });
     typeTrigger?.addEventListener("blur", () => { keyboardTypeOpen = false; });
+    typeMenu?.addEventListener("mousedown", event => {
+        if (event.target.closest?.("button")) event.preventDefault?.();
+    });
+    typeMenu?.addEventListener("pointerdown", event => {
+        if (event.target.closest?.("button")) event.preventDefault?.();
+    });
+    typeMenu?.addEventListener("click", event => {
+        if (!typeMenuOpen) return;
+        const choice = event.target.closest?.("[data-block-style]");
+        if (!choice || choice.disabled) return;
+        const style = choice.dataset.blockStyle;
+        const target = typeTarget;
+        const valid = typeTargetIsValid(target);
+        closeTypeMenu();
+        if (!valid) {
+            update();
+            return;
+        }
+        const tr = applyBlockStyle(view.state, style, target.selection);
+        if (tr) dispatchBlockChange(view, tr);
+        view.focus?.();
+        update();
+    });
     typeMenu?.addEventListener("keydown", event => {
         if (!typeMenuOpen || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         event.preventDefault();
@@ -1209,15 +1271,12 @@ export function mountFormatting(view, toolbar, promptPanel) {
             const fromKeyboard = keyboardTypeOpen || event.detail === 0;
             keyboardTypeOpen = false;
             closeMoreMenu();
-            if (typeMenuOpen) closeTypeMenu();
-            else openTypeMenu(fromKeyboard);
-            return;
-        }
-        const styleChoice = event.target.closest("[data-block-style]");
-        if (styleChoice) {
-            const style = styleChoice.dataset.blockStyle;
-            view.focus();
-            runBlockStyle(style, false);
+            if (typeMenuOpen) {
+                closeTypeMenu();
+                return;
+            }
+            const pending = !fromKeyboard && typeTargetIsValid(typePendingTarget) ? typePendingTarget : null;
+            openTypeMenu(fromKeyboard, pending || captureTypeTarget());
             return;
         }
         closeTypeMenu();
@@ -1256,7 +1315,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     });
     page.addEventListener("pointerdown", event => {
         if (toolbar.contains(event.target)) return;
-        if (event.target?.closest?.(".block-picker, .editor-modal-backdrop, .format-more-menu")) return;
+        if (event.target?.closest?.(".block-picker, .editor-modal-backdrop, .type-menu, .format-more-menu")) return;
         if (linkPopover?.contains(event.target)) {
             closeTypeMenu();
             closeMoreMenu();
@@ -1280,8 +1339,8 @@ export function mountFormatting(view, toolbar, promptPanel) {
             if (view.dom.contains(event.target)) {
                 mobileEditorActive = true;
                 dismissed = null;
-                closeTypeMenu();
             }
+            closeTypeMenu();
             // Mobile visibility follows the editor activity state instead of
             // transient pointer/focus events from native selection handles.
             return;
@@ -1338,7 +1397,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
         dismiss(true);
     }, true);
     page.addEventListener("focusin", event => {
-        if (typeMenuOpen && !typeMenu?.contains(event.target) && event.target !== typeTrigger) {
+        if (typeMenuOpen && !focusKeepsTypeMenu(event.target)) {
             closeTypeMenu();
         }
         if (moreMenuOpen && !moreMenu?.contains(event.target) && event.target !== moreButton) {
@@ -1361,7 +1420,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     toolbar.addEventListener("focusout", () => queueMicrotask(() => {
         if (typeMenuOpen) {
             const active = page.activeElement;
-            if (!typeMenu?.contains(active) && typeTrigger !== active) closeTypeMenu();
+            if (!focusKeepsTypeMenu(active)) closeTypeMenu();
         }
         if (moreMenuOpen) {
             const active = page.activeElement;

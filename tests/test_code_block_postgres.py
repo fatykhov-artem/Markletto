@@ -28,6 +28,7 @@ async def test_code_block_content_language_and_collapse_are_persisted_separately
         created = await owner.post("/articles", json=data, headers=WRITE_HEADERS)
         assert created.status_code == 201
         public = created.headers["location"]
+        api = "/articles" + public
         public_id = UUID(public.rsplit("/", 1)[-1])
 
         page = await reader.get(public)
@@ -60,7 +61,7 @@ async def test_code_block_content_language_and_collapse_are_persisted_separately
 
         markdown_js = f"Intro\n\n```javascript\n{lines}```\n"
         updated = await owner.put(
-            public,
+            api,
             json={
                 "markdown": markdown_js,
                 "code_settings": [{"language": "javascript", "collapse": True}],
@@ -121,6 +122,7 @@ async def test_mixed_indented_and_fenced_blocks_keep_their_own_collapse_settings
         created = await owner.post("/articles", json=data, headers=WRITE_HEADERS)
         assert created.status_code == 201
         public = created.headers["location"]
+        api = "/articles" + public
         page = await reader.get(public)
         blocks = re.findall(
             r'data-code-block="" data-collapse="(true|false)" data-collapsed="(true|false)"',
@@ -131,7 +133,7 @@ async def test_mixed_indented_and_fenced_blocks_keep_their_own_collapse_settings
         assert 'class="tok-' in page.text
 
         updated = await owner.put(
-            public,
+            api,
             json={"code_settings": [
                 {"language": "text", "collapse": False},
                 {"language": "python", "collapse": False},

@@ -202,20 +202,6 @@
                         <span data-type-label>Paragraph</span>
                         <svg class="type-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
                     </button>
-                    <div class="type-menu" id="editor-block-type-menu" role="menu" aria-label="Text style" hidden>
-                        {% for style, label, icon in [
-                            ("paragraph", "Paragraph", "pilcrow"), ("h1", "Heading 1", "heading-1"),
-                            ("h2", "Heading 2", "heading-2"), ("h3", "Heading 3", "heading-3"),
-                            ("h4", "Heading 4", "heading-4")
-                        ] %}
-                        <button type="button" role="menuitemradio" aria-checked="{{ 'true' if loop.first else 'false' }}"
-                                data-block-style="{{ style }}" data-label="{{ label }}" data-icon="i-{{ icon }}">
-                            <svg aria-hidden="true"><use href="#i-{{ icon }}"/></svg>
-                            <span>{{ label }}</span>
-                            <svg class="check" aria-hidden="true"><use href="#i-check"/></svg>
-                        </button>
-                        {% endfor %}
-                    </div>
                 </div>
                 <span class="format-divider" aria-hidden="true"></span>
                 {% for mark, icon, label in [
@@ -278,6 +264,20 @@
                     </div>
                 </div>
             </section>
+            <div class="type-menu" id="editor-block-type-menu" role="menu" aria-label="Text style" hidden>
+                {% for style, label, icon in [
+                    ("paragraph", "Paragraph", "pilcrow"), ("h1", "Heading 1", "heading-1"),
+                    ("h2", "Heading 2", "heading-2"), ("h3", "Heading 3", "heading-3"),
+                    ("h4", "Heading 4", "heading-4")
+                ] %}
+                <button type="button" role="menuitemradio" aria-checked="{{ 'true' if loop.first else 'false' }}"
+                        data-block-style="{{ style }}" data-label="{{ label }}" data-icon="i-{{ icon }}">
+                    <svg aria-hidden="true"><use href="#i-{{ icon }}"/></svg>
+                    <span>{{ label }}</span>
+                    <svg class="check" aria-hidden="true"><use href="#i-check"/></svg>
+                </button>
+                {% endfor %}
+            </div>
             <div class="format-more-menu" id="editor-more-menu" role="menu" aria-label="More actions" hidden>
                 <button type="button" role="menuitem" data-toolbar-action="move-up" aria-label="Move block up">
                     <svg aria-hidden="true"><use href="#i-arrow-up"/></svg><span>Move up</span>

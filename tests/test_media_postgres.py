@@ -83,6 +83,7 @@ async def test_image_preview_publish_and_revoke_after_article_edit(media_apps):
         )
         assert publication.status_code == 201
         public = publication.headers["location"]
+        api = "/articles" + public
         assert (await other.get(path)).status_code == 404
 
     async with (
@@ -98,7 +99,7 @@ async def test_image_preview_publish_and_revoke_after_article_edit(media_apps):
 
         changed = f"![First]({ORIGIN}{path}?v=1)\n\n![Second]({new_path}?v=1#photo)"
         updated = await owner.put(
-            public, headers={**WRITE_HEADERS, "If-Match": '"1"'}, json={"markdown": changed}
+            api, headers={**WRITE_HEADERS, "If-Match": '"1"'}, json={"markdown": changed}
         )
         assert updated.status_code == 204 and updated.headers["etag"] == '"2"'
         page = await reader.get(public)
@@ -108,7 +109,7 @@ async def test_image_preview_publish_and_revoke_after_article_edit(media_apps):
         assert (await reader.get(new_path + "?v=1")).content == stored
         assert (await reader.head(new_path)).status_code == 200
         assert (await owner.put(
-            public, headers={**WRITE_HEADERS, "If-Match": updated.headers["etag"]},
+            api, headers={**WRITE_HEADERS, "If-Match": updated.headers["etag"]},
             json={"markdown": f"![Only first]({path})"},
         )).status_code == 204
         assert (await reader.get(new_path)).status_code == 404

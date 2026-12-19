@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from app.authors import author_token, create_author, lookup_author, require_same_origin, set_author_cookie
-from app.markdown import image_urls
+from app.markdown import image_details
 from app.models import Article, MediaImage, article_images
 
 router = APIRouter()
@@ -190,10 +190,12 @@ def origin_key(url: SplitResult) -> tuple[str, str | None, int]:
     return url.scheme, url.hostname, 443 if port is None else port
 
 
-def local_image_references_from(prefix: str, public_origin: str, markdown: str) -> Iterator[UUID]:
-    """Resolve local image URLs in Markdown order using the configured origin."""
+def local_image_entries_from(
+    prefix: str, public_origin: str, markdown: str
+) -> Iterator[tuple[UUID, str]]:
+    """Resolve local image URLs and descriptions in Markdown order."""
     origin = origin_key(urlsplit(public_origin))
-    for url in image_urls(markdown):
+    for url, description in image_details(markdown):
         parsed = urlsplit(url)
         if parsed.scheme:
             try:
@@ -208,7 +210,13 @@ def local_image_references_from(prefix: str, public_origin: str, markdown: str) 
             except ValueError:
                 continue
             if suffix == str(image_id):
-                yield image_id
+                yield image_id, description
+
+
+def local_image_references_from(prefix: str, public_origin: str, markdown: str) -> Iterator[UUID]:
+    """Resolve local image URLs in Markdown order using the configured origin."""
+    for image_id, _ in local_image_entries_from(prefix, public_origin, markdown):
+        yield image_id
 
 
 def local_image_references(request: Request, markdown: str) -> Iterator[UUID]:
@@ -216,15 +224,43 @@ def local_image_references(request: Request, markdown: str) -> Iterator[UUID]:
     yield from local_image_references_from(prefix, request.app.state.public_origin, markdown)
 
 
-def first_public_image_url(request: Request, session: Session, markdown: str) -> str | None:
-    candidates = list(dict.fromkeys(local_image_references(request, markdown)))
+def local_image_entries(request: Request, markdown: str) -> Iterator[tuple[UUID, str]]:
+    prefix = request.url_for("get_image", image_id=UUID(int=0)).path.rsplit("/", 1)[0] + "/"
+    yield from local_image_entries_from(prefix, request.app.state.public_origin, markdown)
+
+
+def first_public_image(request: Request, session: Session, markdown: str) -> dict | None:
+    candidates: dict[UUID, str] = {}
+    for image_id, description in local_image_entries(request, markdown):
+        candidates.setdefault(image_id, description)
     if not candidates:
         return None
     available = set(session.scalars(public_image_ids().where(MediaImage.id.in_(candidates))))
-    for image_id in candidates:
-        if image_id in available and stored_path(request.app.state.media_dir, image_id).is_file():
-            return request.app.state.public_origin + request.url_for("get_image", image_id=image_id).path
+    for image_id, description in candidates.items():
+        if image_id not in available:
+            continue
+        path = stored_path(request.app.state.media_dir, image_id)
+        if not path.is_file():
+            continue
+        try:
+            with Image.open(path) as image:
+                width, height = image.size
+                image_type = Image.MIME.get(image.format or "") or "image/png"
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError, SyntaxError, EOFError):
+            continue
+        return {
+            "url": request.app.state.public_origin + request.url_for("get_image", image_id=image_id).path,
+            "type": image_type,
+            "width": width,
+            "height": height,
+            "alt": description,
+        }
     return None
+
+
+def first_public_image_url(request: Request, session: Session, markdown: str) -> str | None:
+    image = first_public_image(request, session, markdown)
+    return image["url"] if image else None
 
 
 def update_article_images(request: Request, session: Session, article: Article) -> None:

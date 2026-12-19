@@ -19,7 +19,7 @@ from app.authors import (
     require_owner, rotate_author_token, set_author_cookie,
 )
 from app.markdown import markdown_description, normalize_code_language, render_markdown
-from app.media import first_public_image_url, update_article_images
+from app.media import first_public_image, update_article_images
 from app.models import Article
 
 PUBLISH_KEY_HEADER = "X-Markletto-Publish-Key"
@@ -347,7 +347,7 @@ def republish_article(request: Request, public_id: UUID, data: DraftChanges, ses
     return Response(status_code=204, headers={**PRIVATE, "ETag": article_etag(article)})
 
 
-@router.get("/articles/{public_id}", response_class=HTMLResponse)
+@router.get("/{public_id:uuid}", response_class=HTMLResponse)
 def public_article(request: Request, public_id: UUID):
     with Session(request.app.state.engine) as session:
         article = find_public_article(session, public_id)
@@ -360,7 +360,7 @@ def public_article(request: Request, public_id: UUID):
             "article_meta": {
                 "title": article.title.strip() or "Untitled article",
                 "description": markdown_description(article.markdown),
-                "image": first_public_image_url(request, session, article.markdown),
+                "image": first_public_image(request, session, article.markdown),
             },
         }
         if is_owner:
@@ -385,6 +385,16 @@ def public_article(request: Request, public_id: UUID):
             },
             headers=headers,
         )
+
+
+@router.get("/articles/{public_id:uuid}", include_in_schema=False)
+def legacy_public_article(request: Request, public_id: UUID):
+    with Session(request.app.state.engine) as session:
+        find_public_article(session, public_id)
+    target = public_path(request, public_id)
+    if request.url.query:
+        target += "?" + request.url.query
+    return RedirectResponse(target, status_code=301)
 
 
 @router.post("/preview", response_class=HTMLResponse)

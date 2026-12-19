@@ -9,7 +9,13 @@
     <link rel="canonical" href="{{ public_url }}">
     <meta property="og:title" content="{{ article_meta.title }}">
     <meta property="og:description" content="{{ article_meta.description }}">
-    {% if article_meta.image %}<meta property="og:image" content="{{ article_meta.image }}">{% endif %}
+    {% if article_meta.image %}
+    <meta property="og:image" content="{{ article_meta.image.url }}">
+    <meta property="og:image:type" content="{{ article_meta.image.type }}">
+    <meta property="og:image:width" content="{{ article_meta.image.width }}">
+    <meta property="og:image:height" content="{{ article_meta.image.height }}">
+    {% if article_meta.image.alt %}<meta property="og:image:alt" content="{{ article_meta.image.alt }}">{% endif %}
+    {% endif %}
     <meta property="og:url" content="{{ public_url }}">
     <meta property="og:type" content="article">
     <meta property="og:site_name" content="Markletto">

@@ -155,7 +155,9 @@ async def test_editor_mounts_inline_upload_and_hidden_format_toolbar(client):
     assert re.findall(r'data-mark="([^"]+)"', page.text) == ["strong", "em", "strike", "underline", "link"]
     assert re.findall(r'data-block-style="([^"]+)"', page.text) == ["paragraph", "h1", "h2", "h3", "h4"]
     toolbar = re.search(r'<div class="floating-toolbar"[\s\S]*?<section class="link-popover"', page.text)[0]
-    assert re.findall(r'data-label="([^"]+)"', toolbar) == [
+    assert 'id="editor-block-type-menu"' not in toolbar
+    type_menu = page.text[page.text.index('id="editor-block-type-menu"'):page.text.index('id="editor-more-menu"')]
+    assert re.findall(r'data-label="([^"]+)"', type_menu) == [
         "Paragraph", "Heading 1", "Heading 2", "Heading 3", "Heading 4",
     ]
     assert toolbar.index('class="type-picker"') < toolbar.index('data-mark="strong"')

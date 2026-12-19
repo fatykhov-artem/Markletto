@@ -1,9 +1,11 @@
 from html.parser import HTMLParser
+from io import BytesIO
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from asgi_lifespan import LifespanManager
+from PIL import Image
 
 from test_author_requests import ORIGIN, WRITE_HEADERS
 from test_drafts_postgres import apps, browser
@@ -45,8 +47,12 @@ class Head(HTMLParser):
             self.in_title = False
 
 
-async def upload(client):
-    response = await client.post("/media/images", headers=upload_headers(), content=png())
+def api_path(public_path):
+    return "/articles" + public_path
+
+
+async def upload(client, body=None):
+    response = await client.post("/media/images", headers=upload_headers(), content=body or png())
     assert response.status_code == 201
     return response.headers["location"]
 
@@ -94,7 +100,7 @@ async def test_open_graph_uses_published_content_and_configured_origin(media_app
         assert (await owner.get(pending)).headers["cross-origin-resource-policy"] == "same-origin"
 
         response = await owner.put(
-            path, headers={**WRITE_HEADERS, "If-Match": '"1"'},
+            api_path(path), headers={**WRITE_HEADERS, "If-Match": '"1"'},
             json={"title": "Revised", "markdown": f"New **published** text.\n\n![Image]({pending})"},
         )
         assert response.status_code == 204 and response.headers["etag"] == '"2"'
@@ -102,6 +108,10 @@ async def test_open_graph_uses_published_content_and_configured_origin(media_app
         assert updated.og["og:title"] == "Revised"
         assert updated.og["og:description"] == "New published text."
         assert updated.og["og:image"] == ORIGIN + pending
+        assert updated.og["og:image:type"] == "image/png"
+        assert updated.og["og:image:width"] == "1"
+        assert updated.og["og:image:height"] == "1"
+        assert updated.og["og:image:alt"] == "Image"
         assert updated.canonical == url
         public_image = await reader.get(pending)
         assert public_image.status_code == 200
@@ -133,10 +143,12 @@ async def test_open_graph_skips_nonpublic_and_missing_images_and_preserves_order
         assert (await reader.get(first)).status_code == 200
         assert (await reader.get(private)).status_code == 404
         assert (await reader.get(missing)).status_code == 404
-        assert (await owner.put(path, headers={**WRITE_HEADERS, "If-Match": '"1"'}, json={
+        assert (await owner.put(api_path(path), headers={**WRITE_HEADERS, "If-Match": '"1"'}, json={
             "markdown": f"![Private]({private})\n\n![External](https://example.test/external.png)"
         })).status_code == 204
-        assert "og:image" not in Head((await reader.get(path)).text).og
+        no_image = Head((await reader.get(path)).text).og
+        assert "og:image" not in no_image
+        assert not any(key.startswith("og:image:") for key in no_image)
 
         await publish(other, article(f"![Now public]({private})"))
         assert Head((await reader.get(path)).text).og["og:image"] == ORIGIN + private
@@ -147,3 +159,81 @@ async def test_open_graph_skips_nonpublic_and_missing_images_and_preserves_order
         reordered = await publish(owner, article(f"![Public]({uppercase_host}{private})\n\n![Other]({last})"))
         assert (await reader.get(private)).status_code == 200
         assert Head((await reader.get(reordered)).text).og["og:image"] == ORIGIN + private
+
+
+def sized_png(width, height):
+    data = BytesIO()
+    Image.new("RGB", (width, height), "blue").save(data, format="PNG")
+    return data.getvalue()
+
+
+async def test_open_graph_reports_first_image_metadata_and_alt(media_apps):
+    create_app, _ = media_apps
+    async with (
+        LifespanManager(create_app()) as manager,
+        browser(manager) as owner,
+        browser(manager) as reader,
+    ):
+        first = await upload(owner, sized_png(320, 240))
+        second = await upload(owner, sized_png(640, 480))
+        path = await publish(owner, article(
+            f"![First photo]({first} \"Caption\")\n\n![Second]({second})"
+        ))
+        public_id = UUID(path.rsplit("/", 1)[-1])
+        assert path == f"/{public_id}"
+        url = ORIGIN + path
+        head = Head((await reader.get(path)).text)
+        assert head.canonical == url and head.og["og:url"] == url
+        assert head.og["og:image"] == ORIGIN + first
+        assert head.og["og:image:type"] == "image/png"
+        assert head.og["og:image:width"] == "320"
+        assert head.og["og:image:height"] == "240"
+        assert head.og["og:image:alt"] == "First photo"
+
+        assert (await owner.put(api_path(path), headers={**WRITE_HEADERS, "If-Match": '"1"'}, json={
+            "markdown": f"![]({first} \"Caption only\")"
+        })).status_code == 204
+        captioned = Head((await reader.get(path)).text)
+        assert captioned.og["og:image:alt"] == "Caption only"
+
+        assert (await owner.put(api_path(path), headers={**WRITE_HEADERS, "If-Match": '"2"'}, json={
+            "markdown": f"![]({first})"
+        })).status_code == 204
+        undescribed = Head((await reader.get(path)).text)
+        assert undescribed.og["og:image"] == ORIGIN + first
+        assert "og:image:alt" not in undescribed.og
+
+
+async def test_legacy_article_url_redirects_and_short_url_has_no_route_conflicts(media_apps):
+    create_app, _ = media_apps
+    async with (
+        LifespanManager(create_app()) as manager,
+        browser(manager) as owner,
+        browser(manager) as reader,
+    ):
+        image = await upload(owner, sized_png(12, 10))
+        path = await publish(owner, article(f"![Photo]({image})"))
+        public_id = UUID(path.rsplit("/", 1)[-1])
+        assert path == f"/{public_id}" and "/articles/" not in path
+        legacy = f"/articles/{public_id}"
+
+        for client in (owner, reader):
+            redirect = await client.get(legacy)
+            assert redirect.status_code in (301, 308)
+            assert redirect.headers["location"] == path
+            themed = await client.get(legacy + "?theme=light")
+            assert themed.status_code in (301, 308)
+            assert themed.headers["location"] == path + "?theme=light"
+
+        assert (await owner.get(path)).status_code == 200
+        page = await reader.get(path)
+        assert page.status_code == 200
+        head = Head(page.text)
+        assert head.canonical == ORIGIN + path and head.og["og:url"] == ORIGIN + path
+        assert Head((await owner.get(path)).text).og["og:url"] == ORIGIN + path
+        assert (await reader.get(f"/articles/{uuid4()}")).status_code == 404
+        assert (await reader.get(urlsplit(f"{ORIGIN}{image}").path)).status_code == 200
+        assert (await reader.get("/health")).status_code == 200
+        assert (await reader.get("/static/favicon.svg")).status_code == 200
+        assert (await reader.get("/not-a-publication")).status_code == 404
+        assert (await reader.get("/articles")).status_code in (404, 405)

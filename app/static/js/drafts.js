@@ -130,6 +130,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const match = /"(\d+)"/.exec(raw.trim()) || /^(\d+)$/.exec(raw.trim());
         return match ? match[1] : null;
     }
+    function updatePath(path) {
+        if (!path) return "";
+        return path.startsWith("/articles/") ? path : `/articles${path}`;
+    }
     function applyLocation(response) {
         const path = response.headers?.get?.("location");
         if (!path?.startsWith("/") || new URL(path, window.location.href).origin !== window.location.origin) {
@@ -238,7 +242,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const headers = {...writeHeaders};
             if (method === "POST" && needsLock) headers["X-Markletto-Publish-Key"] = publishKey;
             if (method === "PUT" && version) headers["If-Match"] = `"${version}"`;
-            return fetch(articlePath || form.action, {
+            return fetch(method === "PUT" ? updatePath(articlePath) : form.action, {
                 ...fetchOptions,
                 method,
                 headers,
