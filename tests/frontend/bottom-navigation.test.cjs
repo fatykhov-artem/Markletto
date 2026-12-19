@@ -75,7 +75,8 @@ test("editor reserve accounts for the panel height, bottom distance and 48px gap
 
 test("the dock stays usable on mobile with safe areas and the visual keyboard", () => {
     assert.match(css, /\.mk-ui\.markletto-editor \{ --dock-bottom: max\(12px, env\(safe-area-inset-bottom, 0px\)\); \}/);
-    assert.match(css, /--dock-offset: calc\(var\(--dock-bottom\) \+ var\(--keyboard-offset, 0px\)\);/);
+    assert.match(css, /--dock-offset: var\(--dock-bottom\);/);
+    assert.ok(!css.includes("--dock-offset: calc(var(--dock-bottom) + var(--keyboard-offset"));
     assert.match(css, /\.markletto-editor \.bottom-navigation \{[^}]*gap: 5px;[^}]*max-width: calc\(100% - 24px - env\(safe-area-inset-left, 0px\) - env\(safe-area-inset-right, 0px\)\);/s);
     assert.match(css, /\.markletto-editor \.mobile-add-block \{[^}]*left: auto;[^}]*right: max\(2px, env\(safe-area-inset-right, 0px\)\);/s);
     assert.match(css, /\.markletto-editor \.editor-publish-status \{[^}]*bottom: max\(var\(--dock-clearance\), calc\(var\(--ai-panel-reserve, 0px\) - 12px\)\);/s);

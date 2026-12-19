@@ -6,6 +6,7 @@ export const HISTORY_DEPTH = 100;
 export const HISTORY_GROUP_DELAY = 500;
 export const DEFER_HISTORY_CLOSE = "marklettoDeferHistoryClose";
 export const IMAGE_HISTORY_META = "marklettoImageHistory";
+export const IMAGE_CAPTION_META = "marklettoImageCaption";
 export const APPENDED_INTERNAL_META = "marklettoAppendedInternal";
 
 const trackerKey = new PluginKey("markletto-history-tracker");
@@ -135,6 +136,16 @@ export function prepareHistoryTransaction(state, tr) {
         tr.setTime(tracker.pendingImage.time);
         tr.setMeta(editMetaKey, {kind: "image-complete", closeAfter: true});
         return {tr, closeAfter: true};
+    }
+    const captionMeta = tr.getMeta(IMAGE_CAPTION_META);
+    if (captionMeta) {
+        const direction = typeof captionMeta === "object" ? captionMeta.direction : "replace";
+        const kind = `image-caption-${direction}`;
+        const previousKind = tracker?.kind ?? null;
+        const replace = direction === "replace";
+        if (replace || (previousKind !== null && previousKind !== kind)) closeHistory(tr);
+        tr.setMeta(editMetaKey, {kind, closeAfter: replace});
+        return {tr, closeAfter: replace};
     }
     const defer = tr.getMeta(DEFER_HISTORY_CLOSE) === true;
     const kind = defer ? "image-placeholder" : classifyTransaction(state, tr);

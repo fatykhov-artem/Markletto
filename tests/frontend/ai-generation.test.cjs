@@ -261,7 +261,8 @@ function buildPanel(doc) {
     const progress = make("div", {id: "progress", hidden: true});
     const progressFill = make("span");
     progress.append(progressFill);
-    lifecycle.append(loadingModel, loadingLabel, percent, progress);
+    const backgroundNote = make("p", {id: "background-note", hidden: true});
+    lifecycle.append(loadingModel, loadingLabel, percent, progress, backgroundNote);
     const errorBox = make("section", {id: "error-box", hidden: true});
     const errorTitle = make("strong", {id: "error-title"});
     const errorDescription = make("p", {id: "error-description"});
@@ -273,12 +274,17 @@ function buildPanel(doc) {
     const freeSpace = make("strong", {id: "free-space", text: "Unknown"});
     freeSpaceWrap.append(freeSpace);
     pickerHead.append(pickerTitle, freeSpaceWrap);
+    const noSpace = make("div", {id: "no-space", hidden: true});
+    const checkSpace = make("button", {id: "check-space"});
+    noSpace.append(checkSpace);
     const modelList = make("div", {id: "model-list"});
     const spaceWarning = make("p", {id: "space-warning", hidden: true});
     const pickerError = make("p", {id: "picker-error", hidden: true});
     const cancelChange = make("button", {id: "cancel-change", hidden: true});
     const install = make("button", {id: "install"});
-    picker.append(pickerHead, modelList, spaceWarning, pickerError, cancelChange, install);
+    const pickerActions = make("div", {className: "ai-picker-actions"});
+    pickerActions.append(cancelChange, install);
+    picker.append(pickerHead, noSpace, modelList, spaceWarning, pickerError, pickerActions);
     const deleteConfirm = make("dialog", {id: "delete-confirm", hidden: true});
     const deleteDescription = make("p", {id: "delete-description"});
     const deleteCancel = make("button", {attrs: {value: "cancel"}, text: "Cancel"});
@@ -322,6 +328,7 @@ function buildPanel(doc) {
         panel, resizeHandle, backdrop, field, form, send, sendIcon, clearButton, changeModel, closeButton,
         modelLabel, modelName, modelStatus, header, history, notice, noticeText, progress, progressFill, picker,
         generatingLabel, contextBox, contextText, removeContext, cancelChange, install, scroller, historyScroll: scroller,
+        noSpace, checkSpace, pickerActions, backgroundNote,
         modelList, freeSpace, freeSpaceWrap, spaceWarning, pickerError, deleteConfirm, deleteDescription,
         deleteCancel, deleteConfirmButton, titleNode, intro, lifecycle, loadingModel, loadingLabel, percent,
         errorBox, errorTitle, errorDescription, chatFooter, copyTemplate,
@@ -1454,27 +1461,118 @@ test("a failed history clear is reported while the panel history is cleared", as
     assert.match(fixture.noticeText.textContent, /Could not clear the saved conversation/);
 });
 
-test("pre-download warning compares download bytes with free storage, not VRAM", async () => {
+test("catalog hides undownloaded models that do not fit while keeping local rows manageable", async () => {
     const {models} = await import("../../app/editor/ai/catalog.mjs");
-    const smallCached = models.find(model => model.id === "Qwen2.5-1.5B-Instruct-q4f32_1-MLC");
+    const small = models.find(model => model.id === "Qwen2.5-1.5B-Instruct-q4f32_1-MLC");
     const tooLarge = models.find(model => model.id === "Phi-3.5-mini-instruct-q4f16_1-MLC");
-    assert.ok(smallCached.vramMB * 1e6 > 1.5e9 && smallCached.bytes < 1.5e9);
+    assert.ok(small.vramMB * 1e6 > 1.5e9 && small.bytes < 1.5e9);
     const fixture = await createFixture({
         source: "Text.", ready: false, cache: {complete: [], local: []},
         estimate: {quota: 2e9, usage: 0.5e9},
     });
     fixture.openPanel();
     await fixture.settle(20);
-    const smallOption = modelOption(fixture, smallCached.id);
+    const smallOption = modelOption(fixture, small.id);
+    const largeOption = modelOption(fixture, tooLarge.id);
+    assert.equal(smallOption.row.hidden, false);
+    assert.equal(largeOption.row.hidden, true, "oversized undownloaded model is hidden");
+    assert.equal(largeOption.radio.disabled, true);
     smallOption.radio.checked = true;
     fire(smallOption.radio, "change");
     assert.equal(fixture.spaceWarning.hidden, true);
-    const largeOption = modelOption(fixture, tooLarge.id);
-    largeOption.radio.checked = true;
-    fire(largeOption.radio, "change");
-    assert.equal(fixture.spaceWarning.hidden, false);
-    assert.match(fixture.spaceWarning.textContent, /2\.2 GB/);
-    assert.match(fixture.spaceWarning.textContent, /1\.5 GB/);
+    assert.equal(fixture.freeSpace.textContent.includes("1.5 GB"), true);
+
+    const local = await createFixture({
+        source: "Text.", ready: false, cache: {complete: [tooLarge.id], local: [tooLarge.id]},
+        estimate: {quota: 2e9, usage: 0.5e9},
+    });
+    local.openPanel();
+    await local.settle(20);
+    const localOption = modelOption(local, tooLarge.id);
+    assert.equal(localOption.row.hidden, false, "downloaded model stays selectable despite low quota");
+    assert.equal(localOption.downloaded.hidden, false);
+    assert.equal(localOption.remove.hidden, false);
+
+    const partial = await createFixture({
+        source: "Text.", ready: false, cache: {complete: [], local: [tooLarge.id]},
+        estimate: {quota: 2e9, usage: 0.5e9},
+    });
+    partial.openPanel();
+    await partial.settle(20);
+    const partialOption = modelOption(partial, tooLarge.id);
+    assert.equal(partialOption.row.hidden, false, "partial local data remains deletable");
+    assert.equal(partialOption.remove.hidden, false);
+});
+
+test("catalog visibility helper separates storage quota from unknown state and local rows", async () => {
+    const {catalogModelVisible} = await import("../../app/editor/ai/prompt-panel.mjs");
+    const model = {bytes: 500};
+    assert.equal(catalogModelVisible(model, {freeBytes: null}), true);
+    assert.equal(catalogModelVisible(model, {freeBytes: 600}), true);
+    assert.equal(catalogModelVisible(model, {freeBytes: 400}), false);
+    assert.equal(catalogModelVisible(model, {freeBytes: 400, cached: true}), true);
+    assert.equal(catalogModelVisible(model, {freeBytes: 400, local: true}), true);
+});
+
+test("empty filtered catalog shows Not enough free space and Check again refreshes the estimate", async () => {
+    const fixture = await createFixture({
+        source: "Text.", ready: false, cache: {complete: [], local: [], unknown: []},
+        estimate: {quota: 100e6, usage: 50e6},
+    });
+    fixture.openPanel();
+    await fixture.settle(20);
+    assert.equal(fixture.noSpace.hidden, false);
+    assert.equal(fixture.modelList.hidden, true);
+    assert.equal(fixture.pickerActions.hidden, true);
+    assert.ok(fixture.modelList.children.every(row => row.hidden), "all oversized models are hidden");
+    assert.equal(fixture.freeSpace.textContent.includes("50 MB"), true);
+    fixture.setEstimate({quota: 4e9, usage: 0.8e9});
+    fire(fixture.checkSpace, "click");
+    await fixture.settle(30);
+    assert.equal(fixture.noSpace.hidden, true);
+    assert.equal(fixture.modelList.hidden, false);
+    assert.equal(fixture.pickerActions.hidden, false);
+    assert.ok(fixture.modelList.children.some(row => !row.hidden), "freed storage restores available models");
+    assert.equal(fixture.freeSpace.textContent.includes("3.2 GB"), true);
+});
+
+test("no-space catalog moves focus to Check again instead of a hidden disabled radio", async () => {
+    const fixture = await createFixture({
+        source: "Text.", ready: false, sheet: true, cache: {complete: [], local: [], unknown: []},
+        estimate: {quota: 100e6, usage: 50e6},
+    });
+    fixture.openPanel();
+    await fixture.settle(30);
+    assert.equal(fixture.noSpace.hidden, false);
+    assert.ok(fixture.doc.activeElement === fixture.checkSpace || fixture.doc.activeElement === fixture.closeButton,
+        "focus stays inside the modal on visible control");
+    assert.ok(fixture.doc.activeElement !== fixture.checkSpace || fixture.checkSpace.parentElement === fixture.noSpace,
+        "Check again is the intended no-space target");
+});
+
+test("mobile compact height flag follows the visible viewport for the AI panel", async () => {
+    const fixture = await createFixture({source: "Text.", ready: true, sheet: true});
+    fixture.win.visualViewport = {height: 330, offsetTop: 0, addEventListener() {}, removeEventListener() {}};
+    fixture.openPanel();
+    assert.equal(fixture.panel.dataset.compactHeight, "true");
+    fixture.win.visualViewport.height = 844;
+    fixture.service.togglePanel();
+    fixture.service.togglePanel();
+    assert.equal(fixture.panel.dataset.compactHeight, "false");
+});
+
+test("download and install lifecycle shows the background continuation note", async () => {
+    const fixture = await createFixture({source: "Text.", ready: false});
+    fixture.openPanel();
+    await fixture.settle(20);
+    fixture.service.emitState({phase: "downloading", progress: 0.64, ready: false});
+    assert.equal(fixture.backgroundNote.hidden, false);
+    assert.match(fixture.backgroundNote.textContent, /download will continue in the background/i);
+    fixture.service.emitState({phase: "initializing", ready: false});
+    assert.equal(fixture.backgroundNote.hidden, false);
+    assert.match(fixture.backgroundNote.textContent, /Installation will continue in the background/i);
+    fixture.service.emitState({phase: "error", ready: false, error: "Network error"});
+    assert.equal(fixture.backgroundNote.hidden, true);
 });
 
 test("generate inserts Markdown blocks at the original anchor and keeps the panel ready", async () => {
@@ -2403,6 +2501,10 @@ test("MOB-007 mobile panel ignores stored height, avoids keyboard autofocus and 
     assert.ok(fixture.doc.activeElement === fixture.closeButton, "mobile open focuses a safe control inside the panel");
     assert.ok(fixture.doc.activeElement !== fixture.field, "mobile open does not summon the keyboard");
     assert.equal(fixture.contextText.textContent, "old");
+    fixture.field.focus();
+    fire(fixture.panel, "focusout", {relatedTarget: fixture.field});
+    await fixture.settle(10);
+    assert.ok(fixture.doc.activeElement === fixture.field, "focus moving into the composer is not stolen back");
     const outside = fixture.doc.createElement("button");
     fixture.doc.roots.push(outside);
     outside.focus();

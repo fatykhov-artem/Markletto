@@ -1,5 +1,5 @@
 import {Fragment} from "prosemirror-model";
-import {NodeSelection, Selection} from "prosemirror-state";
+import {NodeSelection, Selection, TextSelection} from "prosemirror-state";
 import {closeHistory} from "prosemirror-history";
 import {schema} from "./markdown.mjs";
 import {DEFER_HISTORY_CLOSE, IMAGE_HISTORY_META} from "./undo-history.mjs";
@@ -35,6 +35,29 @@ function selectBlock(tr, at) {
     return tr.setSelection(selection);
 }
 
+function selectAfterDivider(tr, afterPos) {
+    let nextTr = tr;
+    let selection = null;
+    try {
+        selection = Selection.findFrom(nextTr.doc.resolve(afterPos), 1, true);
+    } catch { /* The divider may be the last block. */ }
+    if (!selection) {
+        const last = nextTr.doc.lastChild;
+        if (!(last?.type === paragraph && isEmpty(last))) {
+            nextTr = nextTr.insert(nextTr.doc.content.size, paragraph.create());
+        }
+        selection = TextSelection.create(nextTr.doc, nextTr.doc.content.size - 1);
+    }
+    return nextTr.setSelection(selection);
+}
+
+function selectInserted(tr, at, kind, node) {
+    if (kind === "divider" || node.type === horizontal_rule) {
+        return selectAfterDivider(tr, at + node.nodeSize);
+    }
+    return selectBlock(tr, at);
+}
+
 export function insertBlock(state, index, kind) {
     if (!Object.hasOwn(createBlock, kind) || !Number.isInteger(index) || index < 0 || index >= state.doc.childCount) return null;
     const at = state.doc.resolve(0).posAtIndex(index);
@@ -45,7 +68,7 @@ export function insertBlock(state, index, kind) {
     const content = block.isAtom && end === state.doc.content.size
         ? Fragment.fromArray([block, paragraph.create()])
         : block;
-    const tr = selectBlock(state.tr.replaceWith(start, end, content), start).scrollIntoView();
+    const tr = selectInserted(state.tr.replaceWith(start, end, content), start, kind, block).scrollIntoView();
     if (kind === "image") tr.setMeta(DEFER_HISTORY_CLOSE, true);
     return tr;
 }
@@ -58,7 +81,7 @@ export function appendBlock(state, kind) {
     const at = doc.content.size;
     const block = createBlock[kind]();
     const content = block.isAtom ? Fragment.fromArray([block, paragraph.create()]) : block;
-    const tr = selectBlock(state.tr.insert(at, content), at).scrollIntoView();
+    const tr = selectInserted(state.tr.insert(at, content), at, kind, block).scrollIntoView();
     if (kind === "image") tr.setMeta(DEFER_HISTORY_CLOSE, true);
     return tr;
 }
@@ -92,6 +115,7 @@ export function moveBlock(state, fromIndex, slot) {
     const end = $root.posAtIndex(to);
     const movedAt = slot < fromIndex ? at : end - moved.nodeSize;
     const tr = state.tr.replaceWith(at, end, Fragment.fromArray(blocks));
+    if (moved.type === horizontal_rule) return selectAfterDivider(tr, movedAt + moved.nodeSize);
     return selectBlock(tr, movedAt);
 }
 

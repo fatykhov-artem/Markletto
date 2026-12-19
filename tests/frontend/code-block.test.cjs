@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
 const test = require("node:test");
 
 const codec = () => import("../../app/editor/markdown.mjs");
@@ -135,4 +137,25 @@ test("indented code blocks also receive default collapse metadata", async () => 
     assert.equal(doc.firstChild.type.name, "code_block");
     assert.equal(doc.firstChild.attrs.collapse, true);
     assert.deepEqual(codeSettingsFromDoc(doc), [{language: "text", collapse: true}]);
+});
+
+test("mobile code settings render the supported language list and keep desktop select/resize", () => {
+    const root = join(__dirname, "../..");
+    const source = readFileSync(join(root, "app/editor/code-block-editor.mjs"), "utf8");
+    const css = readFileSync(join(root, "app/static/css/design-system.css"), "utf8");
+    for (const marker of [
+        "code-settings-mobile-head", "language-list", "language-row", "code-settings-footer",
+        "setSettingsBackgroundInert", "chooseLanguage", "aria-checked", "trapFocus",
+    ]) assert.ok(source.includes(marker), marker);
+    assert.match(source, /CODE_LANGUAGES\.map\(language =>/);
+    assert.match(source, /this\.select\.id = this\.uid;/);
+    assert.match(source, /this\.resizeHandle\.addEventListener\("pointerdown", event => \{\s*if \(this\.mobile\(\) \|\| !event\.isPrimary/);
+    assert.match(css, /\.mk-ui \.code-block \.language-list \{[^}]*overflow-y: auto;/s);
+    assert.match(css, /\.mk-ui \.code-block \.language-row\[aria-checked="true"\]/);
+    assert.match(css, /\.mk-ui \.code-block \.resize-handle \{ display: none !important; \}/);
+    assert.match(css, /\.mk-ui \.code-block \.code-settings > select[\s\S]*?display: none;/);
+    assert.match(css, /\.markletto-editor \.code-block-editor\.settings-open \{ z-index: 90; \}/);
+    assert.match(source, /MOBILE_UI_QUERY/);
+    assert.match(source, /closeOnModeChange/);
+    assert.match(source, /settingsMode = open \? mobile : false/);
 });

@@ -7,6 +7,7 @@ import {liftListItem, sinkListItem, splitListItem} from "prosemirror-schema-list
 import {parseMarkdown, schema} from "./markdown.mjs";
 import {normalizeCodeLanguage, paramsForLanguage} from "./code-block.mjs";
 import {continuationPlugin} from "./continuation.mjs";
+import {dividerGuardPlugin} from "./divider-guard.mjs";
 import {deleteImageBlock} from "./images.mjs";
 import {isMacPlatform, isPlainPasteShortcut} from "./shortcuts.mjs";
 import {createHistoryPlugin, historyShortcutPlugin, historyTrackerPlugin} from "./undo-history.mjs";
@@ -312,6 +313,7 @@ export function createEditorState(doc) {
         createHistoryPlugin(),
         continuationPlugin(),
         historyTrackerPlugin(),
+        dividerGuardPlugin(),
         createMarkdownInput(),
         keymap({
             Backspace: deleteImageBlock, Delete: deleteImageBlock,

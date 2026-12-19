@@ -48,7 +48,11 @@ test("every add-menu choice replaces an empty paragraph with the corresponding n
         assert.equal(doc.firstChild.type.name, type, kind);
         assert.equal(doc.firstChild.attrs.level, level, kind);
         assert.equal(doc.childCount, doc.firstChild.isAtom ? 2 : 1, kind);
-        if (doc.firstChild.isAtom) {
+        if (kind === "divider") {
+            assert.equal(selection.$from.parent.type.name, "paragraph", kind);
+            assert.equal(selection.$from.index(0), 1, kind);
+            assert.equal(selection.$from.parentOffset, 0, kind);
+        } else if (doc.firstChild.isAtom) {
             assert.ok(selection.node === doc.firstChild, kind);
         } else {
             assert.equal(selection.$from.index(0), 0, kind);

@@ -11,7 +11,7 @@ export function safeLink(value) {
     return !scheme || ["https", "http", "mailto"].includes(scheme) ? value : null;
 }
 
-function safeImage(value) {
+export function safeImage(value) {
     if (!safeLink(value)) return null;
     if (value.startsWith("/") && !value.startsWith("//")) return value;
     try {
@@ -38,7 +38,11 @@ const nodes = commonmark.spec.nodes
         ...codeBlock,
         attrs: {...codeBlock.attrs, collapse: {default: true}},
     })
-    .update("horizontal_rule", {...commonmark.spec.nodes.get("horizontal_rule"), toDOM: () => ["hr"]})
+    .update("horizontal_rule", {
+        ...commonmark.spec.nodes.get("horizontal_rule"),
+        selectable: false,
+        toDOM: () => ["hr"],
+    })
     .update("image", {
         ...commonmark.spec.nodes.get("image"),
         draggable: false,

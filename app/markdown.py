@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import escapeHtml
+from markdown_it.token import Token
 from nh3 import Cleaner
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
@@ -102,6 +103,64 @@ _highlighted_parser = (
     MarkdownIt("commonmark", {"html": False, "highlight": highlight_fence})
     .enable(["table", "strikethrough"])
 )
+
+
+def _image_figure_rule(state):
+    """Render a standalone Markdown image as a figure with an optional caption.
+
+    The image title is the persisted caption for editor-created blocks. Inline
+    images inside paragraphs keep their existing Markdown rendering and title
+    attribute for compatibility with previously published articles.
+    """
+    tokens = state.tokens
+    index = 0
+    while index + 2 < len(tokens):
+        if (
+            tokens[index].type != "paragraph_open"
+            or tokens[index + 1].type != "inline"
+            or tokens[index + 2].type != "paragraph_close"
+        ):
+            index += 1
+            continue
+        children = tokens[index + 1].children or ()
+        if len(children) != 1 or children[0].type != "image":
+            index += 1
+            continue
+        image = children[0]
+        caption = image.attrGet("title") or ""
+        # Caption is rendered in figcaption, not duplicated as an img tooltip.
+        if image.attrs:
+            image.attrs.pop("title", None)
+        tokens[index].type = "image_figure_open"
+        tokens[index].meta = {"caption": caption}
+        tokens[index + 2].type = "image_figure_close"
+        if caption.strip():
+            caption_token = Token("image_caption", "figcaption", 0)
+            caption_token.content = caption
+            tokens.insert(index + 2, caption_token)
+            index += 4
+        else:
+            index += 3
+
+
+def render_image_figure_open(renderer, tokens, idx, options, env):
+    return '<figure class="image-block">'
+
+
+def render_image_figure_close(renderer, tokens, idx, options, env):
+    return "</figure>\n"
+
+
+def render_image_caption(renderer, tokens, idx, options, env):
+    caption = escapeHtml(tokens[idx].content).replace("\r\n", "\n").replace("\n", "<br>\n")
+    return f"<figcaption>{caption}</figcaption>"
+
+
+for _figure_parser in (_parser, _highlighted_parser):
+    _figure_parser.core.ruler.after("inline", "image_figures", _image_figure_rule)
+    _figure_parser.add_render_rule("image_figure_open", render_image_figure_open)
+    _figure_parser.add_render_rule("image_figure_close", render_image_figure_close)
+    _figure_parser.add_render_rule("image_caption", render_image_caption)
 
 
 def render_text_with_line_separators(tokens, index, _options, _env):
@@ -204,7 +263,7 @@ _cleaner = Cleaner(
     tags={
         "p", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "blockquote",
         "ol", "ul", "li", "a", "pre", "code", "br", "hr", "s", "u", "table", "thead",
-        "tbody", "tr", "th", "td", "span", "img", "div", "button",
+        "tbody", "tr", "th", "td", "span", "img", "div", "button", "figure", "figcaption",
     },
     attributes={
         "a": {"href", "title"}, "ol": {"start"}, "img": {"src", "alt", "title"},
@@ -226,6 +285,7 @@ _cleaner = Cleaner(
         "div": {"table-scroll", "code-block", "code-toolbar", "code-actions",
                 "code-viewport", "code-footer"},
         "button": {"icon-button", "copy-button", "expand-button"},
+        "figure": {"image-block"},
     },
     url_schemes={"http", "https", "mailto"},
     link_rel="noopener noreferrer",

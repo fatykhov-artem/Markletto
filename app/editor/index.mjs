@@ -58,6 +58,7 @@ if (mount) {
             state: promptPanel ? state.reconfigure({plugins: [...state.plugins, aiResultHighlight()]}) : state,
             nodeViews: {
                 image_placeholder: uploads.nodeView,
+                image: uploads.imageNodeView,
                 code_block: createCodeBlockNodeView(mount.dataset.cspNonce || ""),
             },
             attributes: {

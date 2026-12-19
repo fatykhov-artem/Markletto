@@ -79,6 +79,14 @@ export function catalogAction({state, picked, active, cached = false, busy = fal
     };
 }
 
+// Downloaded or partial local rows stay manageable regardless of free space;
+// only undownloaded models that are known not to fit are hidden from the catalog.
+export function catalogModelVisible(model, {freeBytes = null, cached = false, local = false} = {}) {
+    if (cached || local) return true;
+    if (!Number.isFinite(freeBytes) || !model || !Number.isFinite(model.bytes) || model.bytes <= 0) return true;
+    return model.bytes <= freeBytes;
+}
+
 // Unified Ask AI panel: desktop fixed bottom panel, mobile bottom sheet.
 // The caller owns the target, request and model service.
 export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onInput, onClear, onRemoveContext} = {}) {
@@ -107,6 +115,8 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     const removeContextButton = panel.querySelector("#remove-context");
     const resizeHandle = panel.querySelector("#resize-handle");
     const picker = panel.querySelector("#picker");
+    const noSpace = panel.querySelector("#no-space");
+    const checkSpace = panel.querySelector("#check-space");
     const freeSpaceNode = panel.querySelector("#free-space");
     const spaceWarning = panel.querySelector("#space-warning");
     const pickerError = panel.querySelector("#picker-error");
@@ -117,6 +127,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     const modelList = panel.querySelector("#model-list");
     const installButton = panel.querySelector("#install");
     const cancelButton = panel.querySelector("#cancel-change");
+    const pickerActions = picker?.querySelector(".ai-picker-actions");
     const backdrop = page.querySelector("#ai-backdrop");
     const formLayer = page.getElementById("draft-editor");
     const titleNode = panel.querySelector("#panel-title");
@@ -127,6 +138,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     const lifecycle = panel.querySelector("#lifecycle");
     const loadingModel = panel.querySelector("#loading-model");
     const loadingLabel = panel.querySelector("#loading-label");
+    const backgroundNote = panel.querySelector("#background-note");
     const percent = panel.querySelector("#percent");
     const errorBox = panel.querySelector("#error-box");
     const errorTitle = panel.querySelector("#error-title");
@@ -292,11 +304,13 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (isSheet()) {
             // Mobile panel geometry is defined only by the visible browser area.
             panel.dataset.resized = "false";
+            panel.dataset.compactHeight = String(viewportHeight() > 0 && viewportHeight() < 380);
             panel.style.removeProperty?.("--ai-panel-height");
             panel.style.removeProperty?.("--ai-panel-min-height");
             updateReserve();
             return;
         }
+        delete panel.dataset.compactHeight;
         const hasHeight = Number.isFinite(resizeHeight) && resizeHeight > 0;
         panel.dataset.resized = String(hasHeight);
         const chatActive = !panel.hidden && computeView().readyView;
@@ -696,6 +710,11 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         }
         if (backdrop) backdrop.hidden = !modal;
         if (formLayer && formLayer.inert !== modal) formLayer.inert = modal;
+        const root = page.documentElement;
+        if (root?.dataset) {
+            if (modal) root.dataset.aiLocked = "true";
+            else if (root.dataset.aiLocked !== undefined) delete root.dataset.aiLocked;
+        }
     }
 
     function refreshCache() {
@@ -719,6 +738,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
                 cachedIds = new Set(Array.isArray(complete) ? complete : []);
                 localIds = new Set(Array.isArray(local) ? local : complete);
                 unknownIds = new Set(Array.isArray(unknown) ? unknown : []);
+                cachePending = false;
                 if (!panel.hidden) syncView();
             } catch { /* Cache inspection is best effort. */ }
             finally {
@@ -847,8 +867,10 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }
 
     function focusPicker() {
-        const option = pickerOptions.find(item => item.model.id === picked) || pickerOptions[0];
-        (option?.radio || closeButton)?.focus?.({preventScroll: true});
+        const visible = pickerOptions.filter(item => !item.row.hidden && !item.radio.disabled);
+        const option = visible.find(item => item.model.id === picked) || visible[0];
+        const target = option?.radio || (noSpace && !noSpace.hidden ? checkSpace : closeButton);
+        target?.focus?.({preventScroll: true});
     }
 
     function focusInitial() {
@@ -920,6 +942,16 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
             setText(loadingModel, info.name || "");
             setText(loadingLabel, state === "loading" ? "Downloading model…" : "Installing model…");
         }
+        if (backgroundNote) {
+            if (lifecycleVisible) {
+                setText(backgroundNote, state === "loading"
+                    ? "You can close this panel. The download will continue in the background."
+                    : "You can close this panel. Installation will continue in the background.");
+                backgroundNote.hidden = false;
+            } else {
+                backgroundNote.hidden = true;
+            }
+        }
         syncProgress(lifecycleVisible ? info : null);
         if (errorBox) {
             errorBox.hidden = state !== "error";
@@ -955,16 +987,33 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
             for (const option of pickerOptions) {
                 const cached = cachedIds.has(option.model.id);
                 const local = localIds.has(option.model.id);
-                const checked = option.model.id === picked;
-                if (option.radio.checked !== checked) option.radio.checked = checked;
+                const quota = cachePending ? null : freeBytes;
+                option.row.hidden = !catalogModelVisible(option.model, {freeBytes: quota, cached, local});
                 option.row.dataset.downloaded = String(cached);
                 option.downloaded.hidden = !cached;
                 option.remove.hidden = !local;
                 option.remove.disabled = running || deleting || !!service?.busy;
                 option.remove.tabIndex = local ? 0 : -1;
             }
+            const visibleOptions = pickerOptions.filter(option => !option.row.hidden);
+            if (picked && !visibleOptions.some(option => option.model.id === picked)) {
+                picked = visibleOptions[0]?.model.id || null;
+            }
+            const noCatalogModels = visibleOptions.length === 0;
+            for (const option of pickerOptions) {
+                const checked = option.model.id === picked;
+                if (option.radio.checked !== checked) option.radio.checked = checked;
+                option.radio.disabled = option.row.hidden;
+            }
+            if (noSpace) noSpace.hidden = !noCatalogModels;
+            if (modelList) modelList.hidden = noCatalogModels;
+            if (pickerActions) pickerActions.hidden = noCatalogModels;
+            if (!panel.hidden && pickerOptions.some(option =>
+                option.radio === page.activeElement && (option.row.hidden || option.radio.disabled))) {
+                focusPicker();
+            }
             const pickedModel = picked ? orderedModels.find(item => item.id === picked) : null;
-            const warning = pickedModel && !cachedIds.has(pickedModel.id) ?
+            const warning = !noCatalogModels && pickedModel && !cachedIds.has(pickedModel.id) ?
                 modelSpaceWarning(pickedModel, freeBytes) : "";
             if (spaceWarning) {
                 spaceWarning.hidden = !warning;
@@ -1235,6 +1284,10 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         event.preventDefault?.();
         void confirmDelete();
     });
+    checkSpace?.addEventListener("click", () => {
+        pickerMessage = "";
+        updateCacheAndSync();
+    });
     closeButton?.addEventListener("click", () => onClose?.(true));
     const stopBackdropScroll = event => event.preventDefault();
     backdrop?.addEventListener("wheel", stopBackdropScroll, {passive: false});
@@ -1312,8 +1365,19 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
             onStop?.();
         }
     });
-    panel.addEventListener("focusout", () => {
-        Promise.resolve().then(() => {
+    let refocusTimer = null;
+    panel.addEventListener("focusout", event => {
+        const related = event?.relatedTarget;
+        if (related && panel.contains(related)) return;
+        if (refocusTimer !== null) {
+            win?.clearTimeout?.(refocusTimer);
+            refocusTimer = null;
+        }
+        const schedule = typeof win?.setTimeout === "function"
+            ? callback => win.setTimeout(callback, 0)
+            : callback => setTimeout(callback, 0);
+        refocusTimer = schedule(() => {
+            refocusTimer = null;
             if (destroyed || panel.hidden || !isSheet() || deleteConfirm?.open) return;
             const active = page.activeElement;
             if (active && (panel.contains(active) || deleteConfirm?.contains?.(active))) return;
@@ -1344,6 +1408,8 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         if (destroyed) return;
         destroyed = true;
         suppressAutoFocus = false;
+        if (refocusTimer !== null) win?.clearTimeout?.(refocusTimer);
+        refocusTimer = null;
         if (reserveFrame !== null) win?.cancelAnimationFrame?.(reserveFrame);
         reserveFrame = null;
         try { unsubscribeService?.(); } catch { /* The service may already be gone. */ }
@@ -1352,6 +1418,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         progressMode = "hidden";
         progressOperation = false;
         progress?.classList?.remove?.("is-active", "is-indeterminate");
+        if (page.documentElement?.dataset) delete page.documentElement.dataset.aiLocked;
         try { page.removeEventListener?.("pagehide", onPageHide); }
         catch { /* Page lifecycle listeners may be unavailable. */ }
         try { reducedMotionMedia?.removeEventListener?.("change", onReducedMotionChange); }

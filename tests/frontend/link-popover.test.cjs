@@ -87,18 +87,22 @@ test("editing and removing an existing link preserves text and other formatting"
 });
 
 test("link popover markup uses Lucide symbols and fixed stable geometry", () => {
-    for (const symbol of ["i-link", "i-external-link", "i-copy", "i-pencil", "i-unlink", "i-arrow-up-right", "i-check"]) {
+    for (const symbol of ["i-link", "i-external-link", "i-copy", "i-pencil", "i-unlink", "i-arrow-up-right", "i-check", "i-x"]) {
         assert.ok(template.includes(`<symbol id="${symbol}" viewBox="0 0 24 24">`), symbol);
     }
     assert.ok(template.includes('placeholder="Paste a link..."'));
     assert.ok(template.includes('class="link-popover" id="editor-link"'));
     assert.ok(template.indexOf('class="link-popover"') > template.indexOf('class="floating-toolbar"'));
-    assert.equal(template.includes("data-cancel-link"), false);
+    assert.ok(template.includes("data-cancel-link"), "mobile add/edit needs an explicit cancel action");
+    assert.match(template, /<span class="link-destination" data-link-destination/);
+    assert.ok(!template.includes('<a class="link-destination"'), "link preview must not navigate on tap");
     assert.match(css, /\.mk-ui \.link-popover \{[\s\S]*width: 350px;[\s\S]*max-width: calc\(100vw - 16px\);[\s\S]*white-space: nowrap;/);
     assert.match(css, /\.mk-ui \.link-popover svg \{[\s\S]*width: 18px;[\s\S]*height: 18px;/);
     assert.match(css, /\.mk-ui \.link-confirm,[\s\S]*width: 34px;[\s\S]*min-width: 34px;[\s\S]*height: 34px;/);
     assert.match(css, /\.mk-ui \.link-destination \{[\s\S]*overflow: hidden;[\s\S]*white-space: nowrap;/);
-    assert.match(css, /\.markletto-editor \.link-popover \{[\s\S]*width: min\(350px, calc\(100vw - 16px/);
+    assert.match(css, /\.markletto-editor \.link-popover \{[^}]*left: max\(8px, env\(safe-area-inset-left, 0px\)\);[^}]*bottom: calc\(var\(--keyboard-offset, 0px\) \+ max\(8px, env\(safe-area-inset-bottom, 0px\)\)\);/s);
+    assert.match(css, /\.markletto-editor \.link-popover \.link-remove \{ display: none; \}/);
+    assert.match(css, /\.markletto-editor \.link-popover \.link-cancel\.mobile-only \{ display: inline-grid; \}/);
     assert.match(css, /\.mk-ui \.link-field input \{ font-size: 16px; \}/);
     assert.match(css, /\.mk-ui \.link-confirm:disabled \{[\s\S]*opacity: 1;/);
 });

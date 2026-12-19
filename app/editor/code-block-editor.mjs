@@ -6,6 +6,7 @@ import {tags as t} from "@lezer/highlight";
 import {redo, undo} from "prosemirror-history";
 import {NodeSelection, TextSelection} from "prosemirror-state";
 import {dispatchBlockChange} from "./blocks.mjs";
+import {isMobileView, MOBILE_UI_QUERY, trapFocus} from "./mobile.mjs";
 import {
     CODE_LANGUAGES, languageFromParams, languageLabel, minimalTextPatch, normalizeCodeLanguage, paramsForLanguage,
 } from "./code-block.mjs";
@@ -137,6 +138,14 @@ function resizeIcon() {
     return svg(["path", {d: "M7 17 17 7M12 17l5-5"}]);
 }
 
+function closeIcon() {
+    return svg(["path", {d: "M18 6 6 18"}], ["path", {d: "m6 6 12 12"}]);
+}
+
+function checkIcon() {
+    return svg(["path", {d: "M20 6 9 17l-5-5"}]);
+}
+
 async function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -175,6 +184,10 @@ class CodeBlockView {
 
         const page = pmView.dom.ownerDocument;
         const win = page.defaultView;
+        this.page = page;
+        this.win = win;
+        this.inertTargets = [];
+        this.settingsMode = false;
 
         this.dom = page.createElement("section");
         this.dom.className = "code-block code-block-editor";
@@ -220,6 +233,18 @@ class CodeBlockView {
         this.settings = page.createElement("div");
         this.settings.className = "code-settings";
         this.settings.hidden = true;
+        const mobileHead = page.createElement("header");
+        mobileHead.className = "code-settings-mobile-head";
+        const mobileTitle = page.createElement("div");
+        mobileTitle.className = "code-settings-title";
+        mobileTitle.textContent = "Code block";
+        this.settingsClose = page.createElement("button");
+        this.settingsClose.type = "button";
+        this.settingsClose.className = "icon-button code-settings-close";
+        this.settingsClose.setAttribute("aria-label", "Close code settings");
+        this.settingsClose.title = "Close";
+        this.settingsClose.append(closeIcon());
+        mobileHead.append(mobileTitle, this.settingsClose);
         const heading = page.createElement("h2");
         heading.textContent = "Code block";
         const languageLabelElement = page.createElement("label");
@@ -234,6 +259,29 @@ class CodeBlockView {
             option.textContent = language.label;
             this.select.append(option);
         }
+        this.languageHeading = page.createElement("div");
+        this.languageHeading.className = "language-heading";
+        this.languageHeading.textContent = "Language";
+        this.languageList = page.createElement("div");
+        this.languageList.className = "language-list";
+        this.languageList.setAttribute("role", "radiogroup");
+        this.languageList.setAttribute("aria-label", "Code language");
+        this.languageButtons = CODE_LANGUAGES.map(language => {
+            const button = page.createElement("button");
+            button.type = "button";
+            button.className = "language-row";
+            button.setAttribute("role", "radio");
+            button.setAttribute("aria-checked", "false");
+            button.dataset.codeLanguageOption = language.id;
+            const text = page.createElement("span");
+            text.textContent = language.label;
+            const check = checkIcon();
+            check.classList.add("language-check");
+            button.append(text, check);
+            button.addEventListener("click", () => this.chooseLanguage(language.id));
+            return button;
+        });
+        this.languageList.append(...this.languageButtons);
         const rule = page.createElement("div");
         rule.className = "settings-rule";
         const switchRow = page.createElement("label");
@@ -254,7 +302,10 @@ class CodeBlockView {
         switchTrack.className = "switch-track";
         switchBox.append(this.collapseInput, switchTrack);
         switchRow.append(switchText, switchBox);
-        this.settings.append(heading, languageLabelElement, this.select, rule, switchRow);
+        const footer = page.createElement("div");
+        footer.className = "code-settings-footer";
+        footer.append(rule, switchRow);
+        this.settings.append(mobileHead, heading, languageLabelElement, this.languageHeading, this.languageList, this.select, footer);
 
         this.settingsAnchor.append(this.settingsButton, this.settings);
         actions.append(this.exitButton, this.copyButton, this.settingsAnchor);
@@ -413,7 +464,7 @@ class CodeBlockView {
 
         this.closeSettings = () => this.setSettingsOpen(false);
         this.onOutsidePointer = event => {
-            if (this.settings.hidden) return;
+            if (this.settings.hidden || this.mobile()) return;
             if (!this.settingsAnchor.contains(event.target)) this.setSettingsOpen(false);
         };
         page.addEventListener("pointerdown", this.onOutsidePointer, true);
@@ -421,13 +472,33 @@ class CodeBlockView {
         this.settingsButton.addEventListener("click", () => {
             this.setSettingsOpen(this.settings.hidden);
         });
+        this.settingsClose.addEventListener("click", () => {
+            this.setSettingsOpen(false);
+            this.settingsButton.focus({preventScroll: true});
+        });
         this.settingsAnchor.addEventListener("keydown", event => {
+            if (event.key === "Tab" && this.mobile() && !this.settings.hidden) {
+                trapFocus(this.settings, event);
+                return;
+            }
             if (event.key !== "Escape" || this.settings.hidden) return;
             event.preventDefault();
             event.stopPropagation();
             this.setSettingsOpen(false);
-            this.settingsButton.focus();
+            this.settingsButton.focus({preventScroll: true});
         });
+        const closeOnModeChange = () => {
+            if (this.settings.hidden || this.mobile() === this.settingsMode) return;
+            this.setSettingsOpen(false);
+            this.settingsButton.focus({preventScroll: true});
+        };
+        this.onSettingsResize = closeOnModeChange;
+        win.addEventListener?.("resize", this.onSettingsResize);
+        win.addEventListener?.("orientationchange", this.onSettingsResize);
+        try {
+            this.mobileMedia = typeof win.matchMedia === "function" ? win.matchMedia(MOBILE_UI_QUERY) : null;
+            this.mobileMedia?.addEventListener?.("change", this.onSettingsResize);
+        } catch { this.mobileMedia = null; }
         this.select.addEventListener("change", () => {
             this.setNodeAttrs({params: paramsForLanguage(normalizeCodeLanguage(this.select.value))});
         });
@@ -451,7 +522,7 @@ class CodeBlockView {
 
         let drag = null;
         this.resizeHandle.addEventListener("pointerdown", event => {
-            if (!event.isPrimary || event.button !== 0) return;
+            if (this.mobile() || !event.isPrimary || event.button !== 0) return;
             event.preventDefault();
             drag = {id: event.pointerId, y: event.clientY, height: this.height};
             this.resizeHandle.setPointerCapture(event.pointerId);
@@ -475,7 +546,46 @@ class CodeBlockView {
             event.preventDefault();
             this.applyHeight(this.height + (event.key === "ArrowDown" ? 16 : -16));
         });
-        this.win = win;
+    }
+
+    mobile() {
+        return isMobileView(this.win);
+    }
+
+    setSettingsBackgroundInert(inert) {
+        if (inert) {
+            if (this.inertTargets.length) return;
+            const targets = [];
+            let branch = this.settings;
+            while (branch && branch !== this.page.body && branch.parentElement) {
+                const parent = branch.parentElement;
+                for (const sibling of [...parent.children]) {
+                    if (sibling === branch || sibling.tagName === "SCRIPT" || sibling.tagName === "STYLE") continue;
+                    targets.push({element: sibling, inert: sibling.inert});
+                    sibling.inert = true;
+                }
+                branch = parent;
+            }
+            this.inertTargets = targets;
+        } else {
+            for (const target of this.inertTargets.splice(0)) {
+                try { target.element.inert = target.inert; } catch { /* Ignore detached nodes. */ }
+            }
+        }
+    }
+
+    syncLanguageRows() {
+        if (!this.languageButtons) return;
+        for (const button of this.languageButtons) {
+            button.setAttribute("aria-checked", String(button.dataset.codeLanguageOption === this.language));
+        }
+    }
+
+    chooseLanguage(value) {
+        const id = normalizeCodeLanguage(value);
+        if (this.select.value !== id) this.select.value = id;
+        if (id === this.language) return;
+        this.setNodeAttrs({params: paramsForLanguage(id)});
     }
 
     applyHeight(value) {
@@ -488,6 +598,29 @@ class CodeBlockView {
         this.settings.hidden = !open;
         this.settingsButton.setAttribute("aria-expanded", String(open));
         this.dom.classList.toggle("settings-open", open);
+        const mobile = this.mobile();
+        this.settingsMode = open ? mobile : false;
+        this.setSettingsBackgroundInert(open && mobile);
+        if (open && mobile) {
+            this.settings.setAttribute("role", "dialog");
+            this.settings.setAttribute("aria-modal", "true");
+            this.settings.setAttribute("aria-label", "Code block settings");
+        } else {
+            this.settings.removeAttribute("role");
+            this.settings.removeAttribute("aria-modal");
+            this.settings.removeAttribute("aria-label");
+        }
+        const root = this.page?.documentElement;
+        if (root?.dataset) {
+            if (open && mobile) root.dataset.codeSettingsOpen = "true";
+            else if (!open) delete root.dataset.codeSettingsOpen;
+        }
+        if (open && mobile) {
+            this.syncLanguageRows();
+            const current = this.languageButtons?.find(button =>
+                button.dataset.codeLanguageOption === this.language) || this.settingsClose;
+            current?.focus?.({preventScroll: true});
+        }
     }
 
     refreshLanguage(params) {
@@ -495,6 +628,7 @@ class CodeBlockView {
         this.language = id;
         this.label.textContent = languageLabel(id);
         this.select.value = id;
+        this.syncLanguageRows();
         const token = ++this.languageToken;
         loadLanguage(id).then(extension => {
             if (this.destroyed || token !== this.languageToken) return;
@@ -615,6 +749,13 @@ class CodeBlockView {
         this.dom.removeEventListener("focusin", this.onDomFocus);
         this.dom.removeEventListener("keydown", this.onHistoryKey);
         this.dom.ownerDocument.removeEventListener("pointerdown", this.onOutsidePointer, true);
+        this.win?.removeEventListener?.("resize", this.onSettingsResize);
+        this.win?.removeEventListener?.("orientationchange", this.onSettingsResize);
+        try { this.mobileMedia?.removeEventListener?.("change", this.onSettingsResize); } catch { /* Optional media query. */ }
+        if (!this.settings.hidden) {
+            this.setSettingsBackgroundInert(false);
+            if (this.page?.documentElement?.dataset) delete this.page.documentElement.dataset.codeSettingsOpen;
+        }
         this.cm.destroy();
     }
 }

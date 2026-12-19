@@ -1,4 +1,5 @@
 import {appendBlock, dispatchBlockChange, insertBlock, moveBlock, removeBlock} from "./blocks.mjs";
+import {resetDividerGuard} from "./divider-guard.mjs";
 import {isMobileView, trapFocus} from "./mobile.mjs";
 
 export function matchesBlockQuery(label, shortcut, query) {
@@ -57,6 +58,22 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
     let drag = null;
     let frame = null;
     let previousFrame = null;
+    let inertTargets = [];
+
+    function setPickerBackgroundInert(inert) {
+        if (inert) {
+            inertTargets = [
+                view.dom,
+                page.querySelector(".article-header"),
+                page.getElementById("bottom-navigation"),
+                page.querySelector(".floating-toolbar"),
+            ].filter(Boolean);
+            for (const target of inertTargets) target.inert = true;
+        } else {
+            for (const target of inertTargets) target.inert = false;
+            inertTargets = [];
+        }
+    }
 
     function topBlock(node) {
         if (!node || !view.dom.contains(node) || node === view.dom) return null;
@@ -178,7 +195,8 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         }
         const block = mobile() ? mobileBlock() : targetBlock();
         displayed = block;
-        handles.hidden = !block;
+        // Mobile uses More actions in the editing toolbar, not the old right-side handles.
+        handles.hidden = mobile() || !block;
         if (!handles.hidden) {
             const rect = block.getBoundingClientRect();
             handles.classList.toggle("block-controls-centered", block.tagName === "HR");
@@ -197,6 +215,7 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
         menu.hidden = true;
         menu.setAttribute("aria-modal", "false");
         if (backdrop) backdrop.hidden = true;
+        setPickerBackgroundInert(false);
         setExpanded(false);
         if (restoreFocus) {
             if (mobile() && restoreEditor) {
@@ -220,6 +239,7 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
             lastActiveIndex < view.state.doc.childCount;
         const index = isMobile ? (active ? lastActiveIndex : view.state.doc.childCount - 1) : blockIndex(targetBlock());
         if (index < 0 || index >= view.state.doc.childCount) return;
+        resetDividerGuard(view);
         menuTrigger = trigger;
         menuAnchor = {index, doc: view.state.doc, append: isMobile && !active,
             editorFocused: isMobile && hasEditorFocus()};
@@ -238,6 +258,7 @@ export function mountBlockControls(view, shell, showMovingBlock, openSelectedIma
                 (view.dom.contains(activeElement) || activeElement.closest?.(".cm-content"))) {
                 activeElement.blur?.();
             }
+            setPickerBackgroundInert(true);
             menu.focus({preventScroll: true});
         } else {
             filterInput?.focus({preventScroll: true});

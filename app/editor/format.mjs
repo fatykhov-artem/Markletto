@@ -3,6 +3,7 @@ import {TextSelection} from "prosemirror-state";
 import {redo, redoDepth, undo, undoDepth} from "prosemirror-history";
 import {liftListItem} from "prosemirror-schema-list";
 import {dispatchBlockChange, moveBlock, removeBlock} from "./blocks.mjs";
+import {resetDividerGuard} from "./divider-guard.mjs";
 import {markdownIt, markdownPreservesDocument, parseMarkdown, safeLink, serializeMarkdown} from "./markdown.mjs";
 import {isMobileView, MOBILE_UI_QUERY} from "./mobile.mjs";
 
@@ -410,6 +411,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     const applyLink = linkPopover?.querySelector("[data-apply-link]");
     const confirmIcon = linkPopover?.querySelector("[data-link-confirm-icon]");
     const removeLink = linkPopover?.querySelector("[data-remove-link]");
+    const cancelLink = linkPopover?.querySelector("[data-cancel-link]");
     const destination = linkPopover?.querySelector("[data-link-destination]");
     const openLink = linkPopover?.querySelector("[data-open-link]");
     const copyLink = linkPopover?.querySelector("[data-copy-link]");
@@ -423,7 +425,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     const typeMenu = toolbar.querySelector(".type-menu");
     const typeOptions = [...(typeMenu?.querySelectorAll("[data-block-style]") || [])];
     const moreButton = toolbar.querySelector("[data-format-more]");
-    const moreMenu = toolbar.querySelector("#editor-more-menu");
+    const moreMenu = page.getElementById?.("editor-more-menu") || toolbar.querySelector("#editor-more-menu");
     const moreActions = [...(moreMenu?.querySelectorAll("[data-toolbar-action]") || [])];
     const mobile = () => isMobileView(win);
     const measureCanvas = page.createElement("canvas");
@@ -434,6 +436,8 @@ export function mountFormatting(view, toolbar, promptPanel) {
     let typeMenuOpen = false;
     let keyboardTypeOpen = false;
     let moreMenuOpen = false;
+    let moreTarget = null;
+    let mobileEditorActive = false;
 
     function setLinkOpen(open) {
         const root = page.documentElement;
@@ -477,7 +481,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     function syncMoreActions() {
         if (!moreMenu) return;
         const {doc} = view.state;
-        const index = topLevelIndex(view.state);
+        const index = moreMenuOpen && moreTarget?.doc === doc ? moreTarget.index : topLevelIndex(view.state);
         const contentCount = doc.childCount - (isServiceTail(doc, doc.childCount - 1) ? 1 : 0);
         const tail = isServiceTail(doc, index);
         const emptyDocument = doc.childCount === 1 && isServiceTail(doc, 0);
@@ -602,7 +606,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     function updateLinkDisplay() {
         if (!linkTarget || linkTarget.mode !== "view" || !destination) return;
         const href = linkTarget.href;
-        destination.setAttribute("href", href);
+        destination.removeAttribute?.("href");
         openLink?.setAttribute("href", href);
         destination.title = href;
         const style = win.getComputedStyle(destination);
@@ -663,7 +667,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
         const spaceAbove = Math.max(0, trigger.top - gap - (viewport.top + margin));
         const placeTop = spaceAbove >= naturalHeight || spaceAbove > spaceBelow;
         if (mobile()) {
-            const width = Math.min(188, Math.max(0, viewport.width - 2 * margin));
+            const width = Math.min(193, Math.max(0, viewport.width - 2 * margin));
             const available = Math.max(0, Math.floor(placeTop ? spaceAbove : spaceBelow));
             typeMenu.style.position = "fixed";
             typeMenu.style.width = `${width}px`;
@@ -681,7 +685,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
         }
         if (placeTop) typeMenu.dataset.placement = "top";
         typeMenu.style.maxHeight = `${Math.max(0, Math.floor(placeTop ? spaceAbove : spaceBelow))}px`;
-        const width = Math.min(typeMenu.offsetWidth || 188, Math.max(0, viewport.width - 2 * margin));
+        const width = Math.min(typeMenu.offsetWidth || 193, Math.max(0, viewport.width - 2 * margin));
         const leftLimit = viewport.left + margin;
         const rightLimit = viewport.left + viewport.width - margin;
         if (trigger.left + width > rightLimit) {
@@ -718,7 +722,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
         const margin = 8;
         const gap = 8;
         const trigger = moreButton.getBoundingClientRect();
-        const width = Math.min(200, Math.max(0, viewport.width - 2 * margin));
+        const width = Math.min(204, Math.max(0, viewport.width - 2 * margin));
         const naturalHeight = moreMenu.scrollHeight || 240;
         const spaceAbove = Math.max(0, trigger.top - gap - (viewport.top + margin));
         const spaceBelow = Math.max(0, viewport.top + viewport.height - margin - (trigger.bottom + gap));
@@ -740,6 +744,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     function closeMoreMenu(restoreFocus = false) {
         if (!moreMenu) return;
         moreMenuOpen = false;
+        moreTarget = null;
         moreMenu.hidden = true;
         moreButton?.setAttribute("aria-expanded", "false");
         if (restoreFocus) moreButton?.focus({preventScroll: true});
@@ -747,8 +752,10 @@ export function mountFormatting(view, toolbar, promptPanel) {
 
     function openMoreMenu(focusFirst = false) {
         if (!moreMenu || !moreButton) return;
+        resetDividerGuard(view);
         closeTypeMenu();
         closeLink();
+        moreTarget = {doc: view.state.doc, index: topLevelIndex(view.state)};
         moreMenu.hidden = false;
         moreMenuOpen = true;
         moreButton.setAttribute("aria-expanded", "true");
@@ -761,6 +768,8 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function runToolbarAction(action) {
+        const targetIndex = moreTarget?.doc === view.state.doc ? moreTarget.index : topLevelIndex(view.state);
+        resetDividerGuard(view);
         closeTypeMenu();
         closeMoreMenu();
         const {state, dispatch} = view;
@@ -769,11 +778,10 @@ export function mountFormatting(view, toolbar, promptPanel) {
         } else if (action === "redo") {
             redo(state, dispatch);
         } else {
-            const index = topLevelIndex(state);
             let tr = null;
-            if (action === "move-up") tr = moveBlock(state, index, index - 1);
-            else if (action === "move-down") tr = moveBlock(state, index, index + 2);
-            else if (action === "delete") tr = removeBlock(state, index);
+            if (action === "move-up") tr = moveBlock(state, targetIndex, targetIndex - 1);
+            else if (action === "move-down") tr = moveBlock(state, targetIndex, targetIndex + 2);
+            else if (action === "delete") tr = removeBlock(state, targetIndex);
             if (tr) dispatchBlockChange(view, tr);
         }
         view.focus?.();
@@ -783,6 +791,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
 
     function openTypeMenu(focusCurrent = false) {
         if (!typeMenu || !typeTrigger) return;
+        resetDividerGuard(view);
         closeMoreMenu();
         closeLink();
         typeMenu.hidden = false;
@@ -825,9 +834,10 @@ export function mountFormatting(view, toolbar, promptPanel) {
         if (linkForm) linkForm.hidden = !editing;
         if (linkView) linkView.hidden = editing;
         if (removeLink) removeLink.hidden = mode !== "edit";
-        if (confirmIcon) confirmIcon.setAttribute("href", mode === "edit" ? "#i-check" : "#i-arrow-up-right");
+        if (confirmIcon) confirmIcon.setAttribute("href", mode === "edit" || mobile() ? "#i-check" : "#i-arrow-up-right");
         if (editing) {
             if (input) {
+                input.placeholder = mobile() ? "https://" : "Paste a link...";
                 input.value = mode === "edit" ? linkTarget.href : "";
                 input.removeAttribute("aria-invalid");
             }
@@ -858,6 +868,13 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function update(tr) {
+        const mobileMode = mobile();
+        if (!mobileMode) mobileEditorActive = false;
+        if (mobileMode && tr && (tr.docChanged || tr.selectionSet) &&
+            (view.hasFocus?.() || view.dom.contains(page.activeElement))) {
+            mobileEditorActive = true;
+        }
+        if (moreMenuOpen && tr?.docChanged) closeMoreMenu(false);
         const {doc, selection} = view.state;
         if (linkTarget) {
             const target = tr?.docChanged && doc === tr.doc ? linkTarget.selection.map(doc, tr.mapping) :
@@ -884,13 +901,16 @@ export function mountFormatting(view, toolbar, promptPanel) {
             active.matches?.("input, textarea, select");
         const editorActive = !!view.hasFocus?.() || (!!active && view.dom.contains(active));
         const aiOpen = !!promptPanel && !promptPanel.hidden;
-        const overlayOpen = !!page.querySelector?.("dialog[open], .block-picker:not([hidden])");
-        const modalBlocked = mobile() && (aiOpen || overlayOpen);
-        const mobileVisible = mobile() && !outsideField && !aiOpen && !overlayOpen &&
-            (editorActive || parts.length > 0 || toolbarFocus);
-        const visible = !linkTarget && !selecting && !dismissed && !modalBlocked &&
-            (parts.length > 0 || mobileVisible) &&
-            (!!view.hasFocus?.() || ownsFocus || mobileVisible);
+        const codeSettingsOpen = mobileMode && !!page.querySelector?.(".code-settings:not([hidden])");
+        const overlayOpen = !!page.querySelector?.("dialog[open], .block-picker:not([hidden])") ||
+            codeSettingsOpen;
+        const modalBlocked = mobileMode && (aiOpen || overlayOpen);
+        const mobileVisible = mobileMode && !outsideField && !aiOpen && !overlayOpen &&
+            (editorActive || parts.length > 0 || toolbarFocus || mobileEditorActive);
+        const visible = !linkTarget && !dismissed && !modalBlocked &&
+            (mobileMode ? mobileVisible :
+                !selecting && (parts.length > 0 || mobileVisible) &&
+                (!!view.hasFocus?.() || ownsFocus || mobileVisible));
         toolbar.hidden = !visible;
         if (toolbar.hidden) {
             closeTypeMenu();
@@ -915,6 +935,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function dismiss(restore) {
+        resetDividerGuard(view);
         dismissed = view.state.selection;
         closeTypeMenu();
         closeMoreMenu();
@@ -942,6 +963,10 @@ export function mountFormatting(view, toolbar, promptPanel) {
         }
         const mappedFrom = tr ? tr.mapping.map(range.from) : range.from;
         const mappedTo = tr ? tr.mapping.map(range.to) : range.to;
+        if (tr) {
+            try { tr.setSelection(TextSelection.create(tr.doc, mappedFrom, mappedTo)); }
+            catch { /* Keep the document change even if the selection cannot be restored. */ }
+        }
         closeLink();
         if (tr) dispatchBlockChange(view, tr);
         view.focus();
@@ -968,6 +993,12 @@ export function mountFormatting(view, toolbar, promptPanel) {
         if (!linkTarget) return;
         const range = linkTarget.selection;
         const tr = applyFormat(view.state, "link", "", range);
+        if (tr) {
+            const from = tr.mapping.map(range.from);
+            const to = tr.mapping.map(range.to);
+            try { tr.setSelection(TextSelection.create(tr.doc, from, to)); }
+            catch { /* Keep the unlink even if the selection cannot be restored. */ }
+        }
         closeLink();
         view.focus();
         if (tr) dispatchBlockChange(view, tr);
@@ -1018,6 +1049,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function runMark(kind) {
+        resetDividerGuard(view);
         closeTypeMenu();
         const tr = applyFormat(view.state, kind);
         dispatchBlockChange(view, tr);
@@ -1026,6 +1058,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function runBlockStyle(style) {
+        resetDividerGuard(view);
         closeTypeMenu();
         const tr = applyBlockStyle(view.state, style);
         dispatchBlockChange(view, tr);
@@ -1034,6 +1067,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function runList(kind) {
+        resetDividerGuard(view);
         closeTypeMenu();
         const tr = applyListStyle(view.state, kind);
         dispatchBlockChange(view, tr);
@@ -1042,6 +1076,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function runCodeBlock() {
+        resetDividerGuard(view);
         closeTypeMenu();
         const tr = applyCodeBlock(view.state);
         dispatchBlockChange(view, tr);
@@ -1051,6 +1086,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function toggleLink() {
+        resetDividerGuard(view);
         if (linkTarget) {
             closeLink();
             view.focus();
@@ -1111,6 +1147,18 @@ export function mountFormatting(view, toolbar, promptPanel) {
     });
     toolbar.addEventListener("pointerdown", event => {
         if (event.target.closest?.("button, .type-trigger")) event.preventDefault?.();
+    });
+    moreMenu?.addEventListener("mousedown", event => {
+        if (event.target.closest?.("button")) event.preventDefault?.();
+    });
+    moreMenu?.addEventListener("pointerdown", event => {
+        if (event.target.closest?.("button")) event.preventDefault?.();
+    });
+    moreMenu?.addEventListener("click", event => {
+        if (!moreMenuOpen) return;
+        const choice = event.target.closest?.("[data-toolbar-action]");
+        if (!choice || choice.disabled) return;
+        runToolbarAction(choice.dataset.toolbarAction);
     });
     moreMenu?.addEventListener("keydown", event => {
         if (!moreMenuOpen || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -1187,6 +1235,12 @@ export function mountFormatting(view, toolbar, promptPanel) {
     applyLink?.addEventListener("click", () => {
         if (updateConfirmState()) commitLink(input.value);
     });
+    cancelLink?.addEventListener("click", () => {
+        if (!linkTarget) return;
+        closeLink();
+        view.focus?.();
+        update();
+    });
     removeLink?.addEventListener("click", removeCurrentLink);
     unlinkLink?.addEventListener("click", removeCurrentLink);
     editLink?.addEventListener("click", editCurrentLink);
@@ -1202,7 +1256,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     });
     page.addEventListener("pointerdown", event => {
         if (toolbar.contains(event.target)) return;
-        if (event.target?.closest?.(".block-picker, .editor-modal-backdrop")) return;
+        if (event.target?.closest?.(".block-picker, .editor-modal-backdrop, .format-more-menu")) return;
         if (linkPopover?.contains(event.target)) {
             closeTypeMenu();
             closeMoreMenu();
@@ -1221,6 +1275,17 @@ export function mountFormatting(view, toolbar, promptPanel) {
             closeLink();
             update();
         }
+        if (mobile()) {
+            if (moreMenuOpen) closeMoreMenu(false);
+            if (view.dom.contains(event.target)) {
+                mobileEditorActive = true;
+                dismissed = null;
+                closeTypeMenu();
+            }
+            // Mobile visibility follows the editor activity state instead of
+            // transient pointer/focus events from native selection handles.
+            return;
+        }
         if (!toolbar.hidden) dismiss(false);
         selecting = view.dom.contains(event.target);
         if (selecting) {
@@ -1238,6 +1303,11 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
     page.addEventListener("keydown", event => {
         if (event.defaultPrevented || event.key !== "Escape") return;
+        // Code-block settings own Escape and Tab while open.
+        if (page.querySelector?.(".code-settings:not([hidden])")) return;
+        // Let CodeMirror handle Escape inside the code editor (leave code block).
+        if (event.target?.closest?.(".cm-content, .cm-editor") ||
+            page.activeElement?.closest?.(".cm-content, .cm-editor")) return;
         if (typeMenuOpen) {
             event.preventDefault();
             event.stopPropagation();
@@ -1274,7 +1344,17 @@ export function mountFormatting(view, toolbar, promptPanel) {
         if (moreMenuOpen && !moreMenu?.contains(event.target) && event.target !== moreButton) {
             closeMoreMenu();
         }
-        if (view.dom.contains(event.target)) dismissed = null;
+        if (mobile()) {
+            if (view.dom.contains(event.target)) {
+                mobileEditorActive = true;
+                dismissed = null;
+            } else if (!toolbar.contains(event.target) &&
+                event.target?.matches?.("input, textarea, select, [contenteditable='true'], [contenteditable='']")) {
+                mobileEditorActive = false;
+            }
+        } else if (view.dom.contains(event.target)) {
+            dismissed = null;
+        }
         update();
     });
     view.dom.addEventListener("focusout", () => queueMicrotask(update));

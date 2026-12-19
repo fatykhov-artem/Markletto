@@ -34,12 +34,16 @@ test("block picker markup has the reference groups, shortcuts, filter and fixed 
     assert.ok(picker.indexOf('class="block-scroll"') < picker.indexOf('class="block-picker-footer"'));
     assert.match(picker, /id="editor-block-empty"[^>]*hidden>No matching blocks<\/p>/);
     assert.equal(picker.includes("Close menu"), false);
-    const textGroup = picker.slice(picker.indexOf('aria-label="Text"'), picker.indexOf('aria-label="Media &amp; blocks"'));
+    const textGroup = picker.slice(picker.indexOf('aria-label="Text"'), picker.indexOf('aria-label="Lists &amp; quotes"'));
+    const listGroup = picker.slice(picker.indexOf('aria-label="Lists &amp; quotes"'), picker.indexOf('aria-label="Media &amp; blocks"'));
     const mediaGroup = picker.slice(picker.indexOf('aria-label="Media &amp; blocks"'), picker.indexOf("No matching blocks"));
     assert.deepEqual([...textGroup.matchAll(/\("([^"]+)", "([^"]+)", "([^"]+)", "([^"]*)"\)/g)]
         .map(match => [match[1], match[3], match[4]]), [
         ["text", "Paragraph", ""], ["heading-1", "Heading 1", "#"], ["heading-2", "Heading 2", "##"],
         ["heading-3", "Heading 3", "###"], ["heading-4", "Heading 4", "####"],
+    ]);
+    assert.deepEqual([...listGroup.matchAll(/\("([^"]+)", "([^"]+)", "([^"]+)", "([^"]*)"\)/g)]
+        .map(match => [match[1], match[3], match[4]]), [
         ["bullet-list", "Bulleted list", "-"], ["numbered-list", "Numbered list", "1."],
         ["quote", "Quote", ">"],
     ]);
@@ -48,6 +52,7 @@ test("block picker markup has the reference groups, shortcuts, filter and fixed 
         ["image", "Image"], ["code", "Code block"], ["divider", "Divider"],
     ]);
     assert.ok(textGroup.includes('data-block-kind="{{ kind }}"') && textGroup.includes('data-label="{{ label }}"'));
+    assert.ok(listGroup.includes('data-block-kind="{{ kind }}"') && listGroup.includes('data-label="{{ label }}"'));
     assert.ok(mediaGroup.includes('data-block-kind="{{ kind }}"') && mediaGroup.includes('data-label="{{ label }}"'));
     assert.match(picker, /data-local-ai-gate data-ai-generate disabled/);
     assert.match(picker, /\{% if editor_ai_enabled %\}\s*<footer class="block-picker-footer">/);

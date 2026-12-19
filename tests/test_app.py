@@ -136,7 +136,21 @@ async def test_editor_mounts_inline_upload_and_hidden_format_toolbar(client):
     assert re.findall(r'<input\b[^>]*type="file"[^>]*>', page.text) == [
         '<input type="file" data-image-file accept="image/png,image/jpeg,image/webp" hidden>',
     ]
-    assert re.search(r'<template data-image-slot-template>[\s\S]*?data-pick-image type="button">Add image</button>', page.text)
+    slot = re.search(r'<template data-image-slot-template>[\s\S]*?</template>', page.text)[0]
+    for part in (
+        'data-action="upload"', 'data-pick-image', 'Add an image',
+        'Drag and drop or click to upload', 'Tap to choose an image', 'Upload image',
+    ):
+        assert part in slot
+    for template in (
+        "data-image-upload-template", "data-image-error-template", "data-image-block-template",
+    ):
+        assert template in page.text
+    for part in (
+        'placeholder="Write a caption..."', 'aria-label="Replace image"', 'aria-label="Image actions"',
+        'Delete image', "Couldn't upload image", "Try again",
+    ):
+        assert part in page.text
     assert 'role="toolbar" aria-label="Text formatting" hidden' in page.text
     assert re.findall(r'data-mark="([^"]+)"', page.text) == ["strong", "em", "strike", "underline", "link"]
     assert re.findall(r'data-block-style="([^"]+)"', page.text) == ["paragraph", "h1", "h2", "h3", "h4"]
@@ -169,9 +183,9 @@ async def test_editor_block_menu_matches_handoff_and_keeps_ai_inactive(client):
     picker = page.text[page.text.index('<section class="block-picker"'):page.text.index('<div class="block-drop-indicator"')]
     assert re.search(r'id="editor-add-menu" role="dialog" aria-modal="false" aria-label="Add a block" hidden', picker)
     assert 'placeholder="Filter blocks..."' in picker and 'aria-label="Filter blocks"' in picker
-    assert picker.count('class="block-group"') == 2
-    assert picker.index('aria-label="Text"') < picker.index('aria-label="Media &amp; blocks"')
-    assert ">Text</h2>" in picker and ">Media &amp; blocks</h2>" in picker
+    assert picker.count('class="block-group"') == 3
+    assert picker.index('aria-label="Text"') < picker.index('aria-label="Lists &amp; quotes"') < picker.index('aria-label="Media &amp; blocks"')
+    assert ">Text</h2>" in picker and ">Lists &amp; quotes</h2>" in picker and ">Media &amp; blocks</h2>" in picker
     assert picker.index('id="editor-block-results"') < picker.index('class="block-picker-footer"')
     assert 'No matching blocks' in picker and 'Filter blocks...' in picker
     assert 'class="block-shortcut">#</span>' in picker
@@ -195,7 +209,7 @@ async def test_editor_exposes_mobile_controls_and_modals_without_duplicate_ids(c
     assert 'data-delete-block' in page.text and 'aria-label="Delete block"' in page.text
     assert 'data-link-form' in page.text and 'data-link-input' in page.text
     assert 'placeholder="Paste a link..."' in page.text
-    assert 'data-copy-link' in page.text and 'data-edit-link' in page.text
+    assert 'data-cancel-link' in page.text and 'data-copy-link' in page.text and 'data-edit-link' in page.text
     assert 'data-open-link' in page.text and 'data-unlink-link' in page.text
     assert 'data-add-menu-backdrop' in page.text and 'data-prompt-backdrop' in page.text
     controls = re.search(r'<nav class="bottom-navigation"[\s\S]*?</nav>', page.text)[0]
