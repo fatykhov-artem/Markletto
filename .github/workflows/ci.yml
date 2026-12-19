@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Validate VERSION consistency
+        run: python scripts/check_version.py
+
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.9-alpine
+        env:
+          POSTGRES_DB: markletto_test
+          POSTGRES_USER: markletto
+          POSTGRES_PASSWORD: markletto_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U markletto -d markletto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MARKLETTO_TEST_DATABASE_URL: postgresql+psycopg://markletto:markletto_ci_test@127.0.0.1:5432/markletto_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: true
+      - name: Install locked Python dependencies
+        run: uv sync --locked
+      - name: Run backend and PostgreSQL integration tests
+        run: uv run --locked pytest
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.12.0"
+          cache: npm
+      - name: Install locked Node dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run frontend tests
+        run: npm test
+      - name: Build editor and CSS bundles
+        run: |
+          npm run build:editor
+          npm run build:css
+          test -s app/static/editor/visual-editor.js
+          test -s app/editor_runtime/local-ai-worker.js
+          test -s app/static/css/tailwind.css
+          git diff --exit-code -- app/static/editor app/editor_runtime app/static/css/tailwind.css
+
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate Compose configurations
+        env:
+          MARKLETTO_IMAGE: ghcr.io/example/markletto:0.0.1
+          MARKLETTO_PUBLIC_ORIGIN: https://markletto.example.test
+          MARKLETTO_DATABASE_URL: postgresql+psycopg://markletto:ci@db:5432/markletto
+          MARKLETTO_POSTGRES_PASSWORD: ci
+        run: |
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.prod.yaml config -q
+          docker compose -f compose.dev.yaml config -q
+          MARKLETTO_PUBLIC_ORIGIN=https://192.0.2.10:8000 MARKLETTO_LAN_ADDRESS=192.0.2.10 \
+            docker compose -f compose.dev.yaml -f compose.dev-lan.yaml config -q
+          bash -n scripts/smoke_local.sh
+      - name: Validate publishable Compose artifact
+        env:
+          MARKLETTO_REGISTRY: ghcr.io
+          MARKLETTO_IMAGE_OWNER: example
+        run: |
+          export MARKLETTO_VERSION="$(tr -d '\r\n' < VERSION)"
+          docker compose -f compose.yaml config > "$RUNNER_TEMP/markletto-compose.yaml"
+          docker compose -f "$RUNNER_TEMP/markletto-compose.yaml" publish --dry-run -y \
+            ghcr.io/example/markletto-compose:ci
+      - name: Build release image
+        run: |
+          docker build \
+            --build-arg APP_VERSION="$(tr -d '\r\n' < VERSION)" \
+            --build-arg VCS_REF="$GITHUB_SHA" \
+            -t markletto:ci .
+      - name: Smoke test local installation from the image
+        env:
+          MARKLETTO_HTTP_PORT: "18000"
+        run: |
+          cat > "$RUNNER_TEMP/compose.ci.yaml" <<'YAML'
+          services:
+            init:
+              image: markletto:ci
+            app:
+              image: markletto:ci
+          YAML
+          compose=(docker compose -f compose.yaml -f "$RUNNER_TEMP/compose.ci.yaml" -p markletto-ci)
+          "${compose[@]}" up -d --wait
+          SMOKE_STATE_FILE="$RUNNER_TEMP/smoke.state" bash scripts/smoke_local.sh http://localhost:18000
+          source "$RUNNER_TEMP/smoke.state"
+          password_before="$("${compose[@]}" exec -T app sha256sum /config/postgres_password)"
+          "${compose[@]}" down
+          "${compose[@]}" up -d --wait
+          password_after="$("${compose[@]}" exec -T app sha256sum /config/postgres_password)"
+          test "$password_before" = "$password_after"
+          curl -fsS "http://localhost:18000$PUBLIC_PATH" | grep -q "Edited over local HTTP"
+      - name: Show container logs on failure
+        if: failure()
+        env:
+          MARKLETTO_HTTP_PORT: "18000"
+        run: |
+          docker compose -f compose.yaml -f "$RUNNER_TEMP/compose.ci.yaml" -p markletto-ci logs --tail=100 || true
+      - name: Remove CI containers and volumes
+        if: always()
+        env:
+          MARKLETTO_HTTP_PORT: "18000"
+        run: |
+          docker compose -f compose.yaml -f "$RUNNER_TEMP/compose.ci.yaml" -p markletto-ci down -v || true

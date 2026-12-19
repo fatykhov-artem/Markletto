@@ -216,8 +216,11 @@ document.addEventListener("DOMContentLoaded", () => {
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         if (publishButton.disabled || publishing) return;
-        if (window.location.protocol !== "https:") {
-            status.textContent = "Publishing requires HTTPS.";
+        const secureContext = window.isSecureContext === undefined
+            ? window.location.protocol === "https:"
+            : window.isSecureContext;
+        if (!secureContext) {
+            status.textContent = "Publishing requires a secure context (HTTPS or localhost).";
             return;
         }
         const needsLock = !articlePath && form.dataset.newArticle === "true";

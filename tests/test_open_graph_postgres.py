@@ -234,6 +234,12 @@ async def test_legacy_article_url_redirects_and_short_url_has_no_route_conflicts
         assert (await reader.get(f"/articles/{uuid4()}")).status_code == 404
         assert (await reader.get(urlsplit(f"{ORIGIN}{image}").path)).status_code == 200
         assert (await reader.get("/health")).status_code == 200
-        assert (await reader.get("/static/favicon.svg")).status_code == 200
+        assert (await reader.get("/favicon.ico")).status_code == 200
+        assert (await reader.get("/static/favicon.ico")).status_code == 200
+        assert '/static/favicon.svg?v=' in page.text
+        assert '/static/favicon-96x96.png?v=' in page.text
+        assert '/static/favicon.ico?v=' in page.text
+        assert '/static/apple-touch-icon.png?v=' in page.text
+        assert '/static/site.webmanifest?v=' in page.text
         assert (await reader.get("/not-a-publication")).status_code == 404
         assert (await reader.get("/articles")).status_code in (404, 405)

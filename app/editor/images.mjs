@@ -148,9 +148,14 @@ function beginImageUpload({win, uploadUrl, file, onPercent}) {
             fail(error);
             return;
         }
-        if (win.location.protocol !== "https:" || typeof win.navigator?.locks?.request !== "function") {
+        const secureContext = win.isSecureContext === undefined
+            ? win.location.protocol === "https:"
+            : win.isSecureContext;
+        if (!secureContext || typeof win.navigator?.locks?.request !== "function") {
             fail(Object.assign(
-                new Error("Image upload requires HTTPS and a browser that supports Web Locks."),
+                new Error(
+                    "Image upload requires a secure context (HTTPS or localhost) and a browser that supports Web Locks."
+                ),
                 {code: "unsupported-environment"},
             ));
             return;

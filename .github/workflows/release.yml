@@ -1,0 +1,265 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to release (for example v0.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      owner: ${{ steps.version.outputs.owner }}
+    services:
+      postgres:
+        image: postgres:17.9-alpine
+        env:
+          POSTGRES_DB: markletto_test
+          POSTGRES_USER: markletto
+          POSTGRES_PASSWORD: markletto_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U markletto -d markletto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MARKLETTO_TEST_DATABASE_URL: postgresql+psycopg://markletto:markletto_ci_test@127.0.0.1:5432/markletto_test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Validate release tag and version
+        id: version
+        run: |
+          tag="$RELEASE_TAG"
+          test -n "$tag"
+          git rev-parse --verify "refs/tags/$tag^{commit}" > /dev/null
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$tag^{commit}")"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          python scripts/check_version.py --tag "$tag"
+          version="$(tr -d '\r\n' < VERSION)"
+          version_core="${version%%+*}"
+          prerelease=false
+          case "$version_core" in
+            *-*) prerelease=true ;;
+          esac
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "owner=$owner"
+          } >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: true
+      - name: Install locked Python dependencies
+        run: uv sync --locked
+      - name: Run backend and PostgreSQL integration tests
+        run: uv run --locked pytest
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.12.0"
+          cache: npm
+      - name: Install locked Node dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run frontend tests and build
+        run: |
+          npm test
+          npm run build:editor
+          npm run build:css
+          test -s app/static/editor/visual-editor.js
+          test -s app/editor_runtime/local-ai-worker.js
+          test -s app/static/css/tailwind.css
+          git diff --exit-code -- app/static/editor app/editor_runtime app/static/css/tailwind.css
+      - name: Validate Compose configurations
+        env:
+          MARKLETTO_IMAGE: ghcr.io/example/markletto:0.0.1
+          MARKLETTO_PUBLIC_ORIGIN: https://markletto.example.test
+          MARKLETTO_DATABASE_URL: postgresql+psycopg://markletto:ci@db:5432/markletto
+          MARKLETTO_POSTGRES_PASSWORD: ci
+        run: |
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.prod.yaml config -q
+          docker compose -f compose.dev.yaml config -q
+          bash -n scripts/smoke_local.sh
+          MARKLETTO_REGISTRY=ghcr.io MARKLETTO_IMAGE_OWNER=example MARKLETTO_VERSION="$(tr -d '\r\n' < VERSION)" \
+            docker compose -f compose.yaml config > "$RUNNER_TEMP/markletto-compose.yaml"
+          MARKLETTO_REGISTRY=ghcr.io MARKLETTO_IMAGE_OWNER=example MARKLETTO_VERSION="$(tr -d '\r\n' < VERSION)" \
+            docker compose -f "$RUNNER_TEMP/markletto-compose.yaml" publish --dry-run -y ghcr.io/example/markletto-compose:ci
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+      - name: Resolve release commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Build release image for readiness checks
+        run: |
+          docker build --load \
+            --build-arg APP_VERSION="${{ needs.verify.outputs.version }}" \
+            --build-arg VCS_REF="${{ steps.commit.outputs.sha }}" \
+            -t markletto:release .
+      - name: Check container readiness and local HTTP flow
+        env:
+          MARKLETTO_HTTP_PORT: "18000"
+        run: |
+          cat > "$RUNNER_TEMP/compose.release.yaml" <<'YAML'
+          services:
+            init:
+              image: markletto:release
+            app:
+              image: markletto:release
+          YAML
+          compose=(docker compose -f compose.yaml -f "$RUNNER_TEMP/compose.release.yaml" -p markletto-release-smoke)
+          "${compose[@]}" up -d --wait
+          bash scripts/smoke_local.sh http://localhost:18000
+          "${compose[@]}" logs --tail=20 app
+      - name: Remove release smoke containers
+        if: always()
+        env:
+          MARKLETTO_HTTP_PORT: "18000"
+        run: |
+          docker compose -f compose.yaml -f "$RUNNER_TEMP/compose.release.yaml" -p markletto-release-smoke down -v || true
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ needs.verify.outputs.owner }}/markletto
+          tags: |
+            type=raw,value=${{ needs.verify.outputs.version }}
+            type=raw,value=latest,enable=${{ needs.verify.outputs.prerelease == 'false' }}
+      - name: Build and publish versioned multi-arch image
+        id: publish
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ needs.verify.outputs.version }}
+            VCS_REF=${{ steps.commit.outputs.sha }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  compose-artifact:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate local Compose configuration before publishing
+        env:
+          MARKLETTO_REGISTRY: ghcr.io
+          MARKLETTO_IMAGE_OWNER: ${{ needs.verify.outputs.owner }}
+          MARKLETTO_VERSION: ${{ needs.verify.outputs.version }}
+        run: docker compose -f compose.yaml config -q
+      - name: Publish Compose OCI artifact
+        env:
+          MARKLETTO_REGISTRY: ghcr.io
+          MARKLETTO_IMAGE_OWNER: ${{ needs.verify.outputs.owner }}
+          MARKLETTO_VERSION: ${{ needs.verify.outputs.version }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          OWNER: ${{ needs.verify.outputs.owner }}
+        run: |
+          # `docker compose publish` decodes the file without interpolating
+          # variables in typed fields (ports, resource limits). Publish the
+          # normalized configuration produced by `docker compose config`
+          # instead, with the release defaults already resolved.
+          docker compose -f compose.yaml config > markletto-compose.yaml
+          docker compose -f markletto-compose.yaml publish -y --resolve-image-digests \
+            "ghcr.io/${OWNER}/markletto-compose:${VERSION}"
+          if [ "$PRERELEASE" = "false" ]; then
+            docker compose -f markletto-compose.yaml publish -y --resolve-image-digests \
+              "ghcr.io/${OWNER}/markletto-compose:latest"
+          fi
+
+  release:
+    needs: [verify, build, compose-artifact]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Generate release notes
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          OWNER: ${{ needs.verify.outputs.owner }}
+        run: |
+          python scripts/release_notes.py "$VERSION" --owner "$OWNER" \
+            --output "$RUNNER_TEMP/release-notes.md"
+          {
+            echo ""
+            echo "Image digest: \`${{ needs.build.outputs.digest }}\`"
+            echo ""
+          } >> "$RUNNER_TEMP/release-notes.md"
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          args=(--verify-tag --title "Markletto v${VERSION}" --notes-file "$RUNNER_TEMP/release-notes.md")
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" "${args[@]}"

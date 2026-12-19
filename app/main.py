@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import __version__
 from app.authors import router as author_router
-from app.config import Settings
+from app.config import Settings, trusted_host_authorities
 from app.db import build_engine
 from app.drafts import page_headers, router as drafts_router
 from app.media import router as media_router
@@ -111,6 +111,10 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Markletto", version=__version__, lifespan=lifespan)
     app.add_middleware(JSONBodyLimitMiddleware, max_bytes=settings.max_json_body_bytes)
     app.state.public_origin = str(settings.public_origin).rstrip("/")
+    app.state.local_http_mode = settings.local_http_mode
+    app.state.trusted_hosts = trusted_host_authorities(
+        app.state.public_origin, settings.local_http_mode
+    )
     app.state.media_dir = settings.media_dir.resolve()
     app.state.max_image_upload_bytes = settings.max_image_upload_bytes
     app.state.max_media_storage_bytes = settings.max_media_storage_bytes
@@ -187,5 +191,17 @@ def create_app() -> FastAPI:
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ok"}
+
+    @app.get("/version")
+    def version():
+        return {"version": __version__}
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(
+            static_root / "favicon.ico",
+            media_type="image/x-icon",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     return app

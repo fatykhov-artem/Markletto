@@ -1,3 +1,4 @@
+import json
 import re
 import socket
 from pathlib import Path
@@ -29,7 +30,7 @@ async def client(monkeypatch, anyio_backend, default_editor_settings):
 def test_dockerfile_builds_frontend_and_worker_in_separate_stage():
     root = Path(__file__).resolve().parents[1]
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
-    assert "FROM node:22.12.0-bookworm-slim AS frontend" in dockerfile
+    assert "node:22.12.0-bookworm-slim AS frontend" in dockerfile
     assert "RUN npm ci" in dockerfile
     assert "npm run build:editor" in dockerfile and "npm run build:css" in dockerfile
     assert "COPY --from=frontend /app/app/static/editor ./app/static/editor" in dockerfile
@@ -37,6 +38,10 @@ def test_dockerfile_builds_frontend_and_worker_in_separate_stage():
     assert "COPY --from=frontend /app/app/static/css/tailwind.css ./app/static/css/tailwind.css" in dockerfile
     runtime = dockerfile.split("AS runtime", 1)[1]
     assert "node" not in runtime.lower().replace("python:3.12.16-slim-bookworm", "")
+    assert "USER 10001:10001" in runtime
+    assert "HEALTHCHECK" in runtime and "app.healthcheck" in runtime
+    assert "COPY LICENSE VERSION alembic.ini ./" in runtime
+    assert "ENTRYPOINT" in runtime
 
 
 @pytest.mark.anyio
@@ -234,7 +239,11 @@ async def test_home_references_served_static_assets(client):
     assets = re.findall(r'(?:href|src)="([^"]+/static/[^"]+)"', page.text)
     assert all("?v=" in url for url in assets)
     assert {url.split("/static/")[1].split("?")[0] for url in assets} == {
+        "apple-touch-icon.png",
+        "favicon-96x96.png",
+        "favicon.ico",
         "favicon.svg",
+        "site.webmanifest",
         "css/tailwind.css",
         "css/design-system.css",
         "editor/visual-editor.css",
@@ -252,6 +261,87 @@ async def test_home_references_served_static_assets(client):
         assert response.status_code == 200, url
         assert response.content
         assert response.headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.anyio
+async def test_favicon_set_and_web_manifest_are_linked_and_served(client):
+    static = Path(__file__).resolve().parents[1] / "app" / "static"
+    page = (await client.get("/")).text
+    assert page.count('rel="icon"') == 3
+    assert re.search(
+        r'<link rel="icon" href="[^"]+/static/favicon\.svg\?v=[0-9a-f]+" type="image/svg\+xml">',
+        page,
+    )
+    assert re.search(
+        r'<link rel="icon" href="[^"]+/static/favicon-96x96\.png\?v=[0-9a-f]+" type="image/png" sizes="96x96">',
+        page,
+    )
+    assert re.search(
+        r'<link rel="icon" href="[^"]+/static/favicon\.ico\?v=[0-9a-f]+" sizes="any">',
+        page,
+    )
+    assert re.search(
+        r'<link rel="apple-touch-icon" href="[^"]+/static/apple-touch-icon\.png\?v=[0-9a-f]+" sizes="180x180">',
+        page,
+    )
+    assert re.search(
+        r'<link rel="manifest" href="[^"]+/static/site\.webmanifest\?v=[0-9a-f]+">',
+        page,
+    )
+
+    expected_types = {
+        "favicon.svg": "image/svg+xml",
+        "favicon-96x96.png": "image/png",
+        "apple-touch-icon.png": "image/png",
+        "web-app-manifest-192x192.png": "image/png",
+        "web-app-manifest-512x512.png": "image/png",
+    }
+    for name, content_type in expected_types.items():
+        response = await client.get(f"/static/{name}")
+        assert response.status_code == 200
+        assert response.content == (static / name).read_bytes()
+        assert response.headers["content-type"].startswith(content_type)
+        assert response.headers["cache-control"] == "no-cache"
+
+    ico = (static / "favicon.ico").read_bytes()
+    static_ico = await client.get("/static/favicon.ico")
+    assert static_ico.status_code == 200 and static_ico.content == ico
+    assert static_ico.headers["content-type"] in {"image/x-icon", "image/vnd.microsoft.icon"}
+    root_ico = await client.get("/favicon.ico")
+    assert root_ico.status_code == 200 and root_ico.content == ico
+    assert root_ico.headers["content-type"].startswith("image/")
+    assert root_ico.headers["cache-control"] == "no-cache"
+
+    manifest_response = await client.get("/static/site.webmanifest")
+    assert manifest_response.status_code == 200
+    assert manifest_response.headers["content-type"].startswith("application/manifest+json")
+    assert manifest_response.headers["cache-control"] == "no-cache"
+    manifest = json.loads(manifest_response.text)
+    assert manifest["name"] == "Markletto" and manifest["short_name"] == "Markletto"
+    assert manifest["start_url"] == "/" and manifest["scope"] == "/"
+    assert manifest["display"] == "standalone"
+    assert manifest["theme_color"] == "#191919" and manifest["background_color"] == "#191919"
+    assert "localhost" not in manifest_response.text
+    assert "http://" not in manifest_response.text and "https://" not in manifest_response.text
+    assert manifest["icons"] == [
+        {
+            "src": "/static/web-app-manifest-192x192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable",
+        },
+        {
+            "src": "/static/web-app-manifest-512x512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable",
+        },
+    ]
+    for icon in manifest["icons"]:
+        response = await client.get(icon["src"])
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("image/png")
+        assert response.content == (static / Path(icon["src"]).name).read_bytes()
 
 
 @pytest.mark.anyio

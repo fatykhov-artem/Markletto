@@ -7,7 +7,6 @@
 /opencode.json
 /opencode.jsonc
 /DEVELOPMENT_WORKFLOW.md
-/docs/
 /markletto-ui/
 
 # Secrets and local TLS material
@@ -16,6 +15,7 @@
 !.env.example
 .envrc
 /certs/
+/secrets/
 *.pem
 *.key
 *.p12
@@ -55,6 +55,7 @@ htmlcov/
 *.log
 /logs/
 /tmp/
+/.release/
 *.tmp
 *.swp
 *.swo

@@ -1,7 +1,9 @@
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -14,6 +16,71 @@ MAX_MEDIA_STORAGE_BYTES = 512 * 1024 * 1024
 MEDIA_ORPHAN_MIN_AGE_HOURS = 24
 
 
+def _validate_database_url(value: SecretStr) -> SecretStr:
+    message = "Use postgresql+psycopg:// with an explicit database name"
+    try:
+        url = make_url(value.get_secret_value())
+    except (ArgumentError, ValueError):
+        raise ValueError(message) from None
+    if url.drivername != "postgresql+psycopg" or not url.database:
+        raise ValueError(message)
+    if "dbname" in url.query:
+        raise ValueError("Specify the database name only in the URL path, not in dbname")
+    return value
+
+
+def _is_loopback_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    host = hostname.strip("[]")
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _format_authority(hostname: str, port: int | None, scheme: str) -> str:
+    host = hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        return f"{host}:{port}"
+    return host
+
+
+def normalize_host_authority(value: str, scheme: str = "https") -> str | None:
+    """Normalize a Host header value for an exact authority comparison."""
+    if not value or any(char in value for char in "/\\?#@ \t\r\n"):
+        return None
+    try:
+        parsed = urlsplit(f"//{value}")
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return None
+    return _format_authority(parsed.hostname, port, scheme)
+
+
+def trusted_host_authorities(public_origin: str, local_http_mode: bool) -> frozenset[str]:
+    parsed = urlsplit(public_origin)
+    if parsed.hostname is None:
+        return frozenset()
+    scheme = parsed.scheme
+    default_port = 443 if scheme == "https" else 80
+    port = parsed.port if parsed.port is not None else default_port
+    authorities = {_format_authority(parsed.hostname, port, scheme)}
+    if local_http_mode:
+        for host in ("localhost", "127.0.0.1", "::1"):
+            authorities.add(_format_authority(host, port, scheme))
+    return frozenset(authorities)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="MARKLETTO_",
@@ -23,7 +90,9 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    database_url: SecretStr
+    database_url: SecretStr | None = None
+    database_url_file: Path | None = None
+    local_http_mode: bool = False
     public_origin: AnyHttpUrl = AnyHttpUrl("https://localhost:8000")
     media_dir: Path = Path("var/media")
     ai_enabled: bool = Field(default=True, validation_alias="AI_ENABLED")
@@ -49,30 +118,49 @@ class Settings(BaseSettings):
         default=MEDIA_ORPHAN_MIN_AGE_HOURS, ge=1, validation_alias="MEDIA_ORPHAN_MIN_AGE_HOURS"
     )
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def empty_database_url_is_unset(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return value
+
+    @field_validator("database_url")
+    @classmethod
+    def require_postgresql(cls, value: SecretStr | None) -> SecretStr | None:
+        return _validate_database_url(value) if value is not None else None
+
     @field_validator("public_origin")
     @classmethod
-    def require_https_origin(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+    def require_single_origin(cls, value: AnyHttpUrl) -> AnyHttpUrl:
         if (
-            value.scheme != "https"
-            or value.path not in (None, "/")
+            value.path not in (None, "/")
             or value.username is not None
             or value.password is not None
             or value.query is not None
             or value.fragment is not None
         ):
-            raise ValueError("Use an HTTPS origin without credentials, path, query or fragment")
+            raise ValueError("Use an origin without credentials, path, query or fragment")
         return value
 
-    @field_validator("database_url")
-    @classmethod
-    def require_postgresql(cls, value: SecretStr) -> SecretStr:
-        message = "Use postgresql+psycopg:// with an explicit database name"
-        try:
-            url = make_url(value.get_secret_value())
-        except (ArgumentError, ValueError):
-            raise ValueError(message) from None
-        if url.drivername != "postgresql+psycopg" or not url.database:
-            raise ValueError(message)
-        if "dbname" in url.query:
-            raise ValueError("Specify the database name only in the URL path, not in dbname")
-        return value
+    @model_validator(mode="after")
+    def validate_origin_and_database(self) -> "Settings":
+        origin = self.public_origin
+        if self.local_http_mode:
+            if origin.scheme != "http" or not _is_loopback_host(origin.host):
+                raise ValueError(
+                    "MARKLETTO_LOCAL_HTTP_MODE requires an http:// localhost or loopback public origin"
+                )
+        elif origin.scheme != "https":
+            raise ValueError("Use an HTTPS origin for public deployments")
+        if self.database_url is None:
+            if self.database_url_file is None:
+                raise ValueError("Set MARKLETTO_DATABASE_URL or MARKLETTO_DATABASE_URL_FILE")
+            try:
+                value = self.database_url_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                raise ValueError("MARKLETTO_DATABASE_URL_FILE is not readable") from None
+            if not value:
+                raise ValueError("MARKLETTO_DATABASE_URL_FILE is empty")
+            self.database_url = _validate_database_url(SecretStr(value))
+        return self

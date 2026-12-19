@@ -1,6 +1,7 @@
-# Keep the build context limited to files needed to run Markletto.
+# Keep the build context limited to files needed to build and run Markletto.
 **
 !Dockerfile
+!VERSION
 !package.json
 !package-lock.json
 !pyproject.toml
@@ -11,16 +12,34 @@
 !app/**
 !migrations/
 !migrations/**
+!docker/
+!docker/entrypoint.sh
 !scripts/
 !scripts/build-editor.mjs
 
+# Never copy local secrets, certificates, caches, tests, docs or AI tooling.
 **/__pycache__/
 **/*.py[cod]
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
 **/.env*
 **/.git
+**/.gitignore
 **/.npmrc
 **/*.pem
 **/*.key
 **/*.p12
 **/*.pfx
+**/node_modules/
+**/.venv/
+**/venv/
+**/.ai/
+**/.opencode/
 markletto-ui/
+docs/
+tests/
+.github/
+certs/
+var/
+backups/

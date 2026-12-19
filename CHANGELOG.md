@@ -2,12 +2,17 @@
 
 All notable changes to Markletto are documented in this file.
 
-## [0.0.1] - 2026-12-18
+## [Unreleased]
 
-First public MVP pre-release.
+## [0.0.1] - 2026-12-19
+
+First public MVP release.
 
 ### Added
 
+- Prebuilt release Docker image, local HTTP Quick Start on `http://localhost:8000`, and automatic first-run secret/database configuration.
+- Production Compose deployment with isolated PostgreSQL, persistent volumes, configurable resource limits, and HTTPS reverse-proxy support.
+- Semantic version validation, GitHub Actions CI and release workflows, GHCR image publishing, and Docker Compose OCI artifact publishing foundations.
 - Registration-free Markdown editor and permanent public article pages.
 - ProseMirror visual editor with block insertion/reordering, formatting toolbar, tables, images, and Markdown round-tripping.
 - Fenced code blocks with language selection, syntax highlighting, collapse/expand, copy, and editor height controls.
@@ -19,6 +24,11 @@ First public MVP pre-release.
 - Responsive editor, mobile bottom navigation, mobile AI sheet, touch block controls, and light/dark editor themes.
 - Docker Compose local HTTPS stack with PostgreSQL, automatic Alembic migrations, healthcheck, persistent volumes, and `.env.example`.
 - Comprehensive Python, PostgreSQL integration, and Node.js frontend tests.
+
+### Changed
+
+- Local development Compose stack moved to `compose.dev.yaml` (local HTTPS and phone LAN testing); `compose.yaml` now uses the published release image.
+- Frontend secure-context checks accept `http://localhost` while keeping HTTPS required for public deployments.
 
 ### Security
 

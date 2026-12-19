@@ -21,7 +21,8 @@ GENERATED_FILES = {
     "app/static/css/tailwind.css",
     "app/editor_runtime/local-ai-worker.js",
 }
-COPY_INPUTS = ("LICENSE", "alembic.ini")
+COMPOSE_ARGS = ("-f", "compose.dev.yaml")
+COPY_INPUTS = ("LICENSE", "VERSION", "alembic.ini")
 CONTAINER_BUILT_FILES = (
     "app/static/editor/visual-editor.js",
     "app/static/css/design-system.css",
@@ -59,7 +60,7 @@ def fetch(url: str, timeout: int = 15) -> tuple[bytes, dict[str, str]]:
 
 
 def local_url() -> str:
-    output = run(["docker", "compose", "port", "app", "8000"], capture=True).stdout.strip()
+    output = run(["docker", "compose", *COMPOSE_ARGS, "port", "app", "8000"], capture=True).stdout.strip()
     if not output:
         raise RuntimeError("docker compose did not report the published app port")
     address = output.splitlines()[0].strip()
@@ -100,7 +101,7 @@ def wait_for_health(base_url: str, attempts: int = 20) -> None:
 
 def container_hashes(paths: tuple[str, ...]) -> dict[str, str]:
     result = run(
-        ["docker", "compose", "exec", "-T", "app", "sha256sum", *(f"/app/{path}" for path in paths)],
+        ["docker", "compose", *COMPOSE_ARGS, "exec", "-T", "app", "sha256sum", *(f"/app/{path}" for path in paths)],
         capture=True,
     )
     hashes: dict[str, str] = {}
@@ -178,7 +179,7 @@ def main(argv: list[str]) -> int:
         print("Usage: python scripts/local_env.py [run|verify]", file=sys.stderr)
         return 2
     if action == "run":
-        run(["docker", "compose", "up", "-d", "--build", "--wait"])
+        run(["docker", "compose", *COMPOSE_ARGS, "up", "-d", "--build", "--wait"])
     base_url = local_url()
     wait_for_health(base_url)
     report_tls_trust(base_url)

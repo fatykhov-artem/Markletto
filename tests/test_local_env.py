@@ -31,11 +31,20 @@ def test_verify_sources_detects_a_changed_runtime_input(monkeypatch):
         local_env.verify_sources()
 
 
-def test_compose_healthcheck_checks_application_health_endpoint():
-    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-    healthcheck = compose.split("healthcheck:", 1)[1].split("volumes:", 1)[0]
-    assert "https://127.0.0.1:8000/health" in healthcheck
-    assert "json.load(response)" in healthcheck and "status" in healthcheck
+def test_compose_healthcheck_checks_application_health_endpoint(monkeypatch):
+    from app import healthcheck as healthcheck_module
+
+    compose = (ROOT / "compose.dev.yaml").read_text(encoding="utf-8")
+    assert 'test: ["CMD", "python", "-m", "app.healthcheck"]' in compose
+    assert "MARKLETTO_TLS_CERTFILE: /tls/cert.pem" in compose
+    assert "MARKLETTO_TLS_KEYFILE: /tls/key.pem" in compose
+    monkeypatch.setenv("MARKLETTO_TLS_CERTFILE", "/tls/cert.pem")
+    monkeypatch.setenv("MARKLETTO_TLS_KEYFILE", "/tls/key.pem")
+    monkeypatch.delenv("MARKLETTO_HEALTHCHECK_URL", raising=False)
+    assert healthcheck_module.health_url() == "https://127.0.0.1:8000/health"
+    monkeypatch.delenv("MARKLETTO_TLS_CERTFILE")
+    monkeypatch.delenv("MARKLETTO_TLS_KEYFILE")
+    assert healthcheck_module.health_url() == "http://127.0.0.1:8000/health"
 
 
 def test_verify_accepts_page_without_optional_ai_worker(monkeypatch, capsys):

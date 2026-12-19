@@ -1,0 +1,74 @@
+name: markletto
+
+# Development stack: builds from local sources and serves local HTTPS with
+# mkcert certificates. For the prebuilt local installation use compose.yaml.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP_VERSION: ${MARKLETTO_VERSION:-dev}
+    image: markletto-dev:latest
+    environment:
+      MARKLETTO_DATABASE_URL: ${MARKLETTO_DATABASE_URL:?Set the PostgreSQL DSN}
+      MARKLETTO_PUBLIC_ORIGIN: ${MARKLETTO_PUBLIC_ORIGIN:-https://localhost:8000}
+      MARKLETTO_MEDIA_DIR: /data/media
+      MARKLETTO_LISTEN_PORT: "8000"
+      MARKLETTO_TLS_CERTFILE: /tls/cert.pem
+      MARKLETTO_TLS_KEYFILE: /tls/key.pem
+      AI_ENABLED: "${AI_ENABLED:-true}"
+      DEFAULT_THEME: "${DEFAULT_THEME:-dark}"
+      THEME_SWITCHER_ENABLED: "${THEME_SWITCHER_ENABLED:-true}"
+      TITLE_MAX_LENGTH: "${TITLE_MAX_LENGTH:-100}"
+      AUTHOR_NAME_MAX_LENGTH: "${AUTHOR_NAME_MAX_LENGTH:-50}"
+      MAX_JSON_BODY_BYTES: "${MAX_JSON_BODY_BYTES:-4194304}"
+      MAX_IMAGE_UPLOAD_BYTES: "${MAX_IMAGE_UPLOAD_BYTES:-5242880}"
+      MAX_MEDIA_STORAGE_BYTES: "${MAX_MEDIA_STORAGE_BYTES:-536870912}"
+      MEDIA_ORPHAN_MIN_AGE_HOURS: "${MEDIA_ORPHAN_MIN_AGE_HOURS:-24}"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MARKLETTO_HTTPS_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    volumes:
+      - media:/data/media
+      - type: bind
+        source: ${MARKLETTO_TLS_DIR:-./certs}/cert.pem
+        target: /tls/cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MARKLETTO_TLS_DIR:-./certs}/key.pem
+        target: /tls/key.pem
+        read_only: true
+        bind:
+          create_host_path: false
+
+  db:
+    image: postgres:17.9-alpine
+    environment:
+      POSTGRES_DB: ${MARKLETTO_POSTGRES_DB:-markletto}
+      POSTGRES_USER: ${MARKLETTO_POSTGRES_USER:-markletto}
+      POSTGRES_PASSWORD: ${MARKLETTO_POSTGRES_PASSWORD:?Set MARKLETTO_POSTGRES_PASSWORD for local PostgreSQL}
+    ports:
+      - "127.0.0.1:${MARKLETTO_POSTGRES_PORT:-55440}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
+  media:

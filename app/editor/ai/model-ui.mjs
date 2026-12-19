@@ -15,7 +15,9 @@ export function aiButtonState(state) {
 
 export async function assertWebGPU(window, model) {
     if (!window.isSecureContext || !window.Worker || !window.navigator.gpu) {
-        throw new ModelCompatibilityError("Local AI requires HTTPS, WebGPU and Web Workers.");
+        throw new ModelCompatibilityError(
+            "Local AI requires a secure context (HTTPS or localhost), WebGPU and Web Workers."
+        );
     }
     let adapter;
     try { adapter = await window.navigator.gpu.requestAdapter(); } catch { /* Treat unavailable adapters uniformly. */ }

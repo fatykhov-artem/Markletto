@@ -1,0 +1,12 @@
+# Optional overlay for testing local HTTPS from phones or other devices on a LAN.
+# Usage:
+#   MARKLETTO_PUBLIC_ORIGIN=https://192.168.1.50:8000 \
+#   MARKLETTO_LAN_ADDRESS=192.168.1.50 \
+#   docker compose -f compose.dev.yaml -f compose.dev-lan.yaml up -d --build --wait
+services:
+  app:
+    environment:
+      MARKLETTO_PUBLIC_ORIGIN: ${MARKLETTO_PUBLIC_ORIGIN:?Set the LAN HTTPS origin}
+    ports: !override
+      - "127.0.0.1:${MARKLETTO_HTTPS_PORT:-8000}:8000"
+      - "${MARKLETTO_LAN_ADDRESS:?Set the LAN IPv4 address}:${MARKLETTO_HTTPS_PORT:-8000}:8000"

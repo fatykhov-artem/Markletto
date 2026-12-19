@@ -1,0 +1,121 @@
+name: markletto
+
+# Production deployment: the same release image, HTTPS terminated by a
+# reverse proxy, PostgreSQL isolated on an internal Docker network, and
+# persistent named volumes. PostgreSQL is never published to the host.
+
+services:
+  init:
+    image: ${MARKLETTO_IMAGE:?Set MARKLETTO_IMAGE to ghcr.io/<owner>/markletto:<version>}
+    entrypoint: ["python", "-m", "app.init_config"]
+    environment:
+      MARKLETTO_CONFIG_DIR: /config
+      MARKLETTO_POSTGRES_DB: ${MARKLETTO_POSTGRES_DB:-markletto}
+      MARKLETTO_POSTGRES_USER: ${MARKLETTO_POSTGRES_USER:-markletto}
+      MARKLETTO_POSTGRES_PASSWORD: ${MARKLETTO_POSTGRES_PASSWORD:-}
+      MARKLETTO_DATABASE_URL: ${MARKLETTO_DATABASE_URL:-}
+    volumes:
+      - config:/config
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [markletto]
+    deploy:
+      resources:
+        limits:
+          cpus: "${MARKLETTO_INIT_CPUS:-0.5}"
+          memory: ${MARKLETTO_INIT_MEMORY:-128m}
+
+  db:
+    image: postgres:17.9-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${MARKLETTO_POSTGRES_DB:-markletto}
+      POSTGRES_USER: ${MARKLETTO_POSTGRES_USER:-markletto}
+      POSTGRES_PASSWORD_FILE: /config/postgres_password
+    volumes:
+      - config:/config:ro
+      - pgdata:/var/lib/postgresql/data
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [markletto]
+    deploy:
+      resources:
+        limits:
+          cpus: "${MARKLETTO_DB_CPUS:-1.0}"
+          memory: ${MARKLETTO_DB_MEMORY:-512m}
+
+  app:
+    image: ${MARKLETTO_IMAGE:?Set MARKLETTO_IMAGE to ghcr.io/<owner>/markletto:<version>}
+    init: true
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    environment:
+      MARKLETTO_DATABASE_URL_FILE: /config/database_url
+      MARKLETTO_LOCAL_HTTP_MODE: "false"
+      MARKLETTO_PUBLIC_ORIGIN: ${MARKLETTO_PUBLIC_ORIGIN:?Set the public HTTPS origin}
+      MARKLETTO_MEDIA_DIR: /data/media
+      MARKLETTO_LISTEN_PORT: "8000"
+      MARKLETTO_FORWARDED_ALLOW_IPS: ${MARKLETTO_FORWARDED_ALLOW_IPS:-172.28.0.1}
+      AI_ENABLED: "${AI_ENABLED:-true}"
+      DEFAULT_THEME: "${DEFAULT_THEME:-dark}"
+      THEME_SWITCHER_ENABLED: "${THEME_SWITCHER_ENABLED:-true}"
+      TITLE_MAX_LENGTH: "${TITLE_MAX_LENGTH:-100}"
+      AUTHOR_NAME_MAX_LENGTH: "${AUTHOR_NAME_MAX_LENGTH:-50}"
+      MAX_JSON_BODY_BYTES: "${MAX_JSON_BODY_BYTES:-4194304}"
+      MAX_IMAGE_UPLOAD_BYTES: "${MAX_IMAGE_UPLOAD_BYTES:-5242880}"
+      MAX_MEDIA_STORAGE_BYTES: "${MAX_MEDIA_STORAGE_BYTES:-536870912}"
+      MEDIA_ORPHAN_MIN_AGE_HOURS: "${MEDIA_ORPHAN_MIN_AGE_HOURS:-24}"
+    ports:
+      - "127.0.0.1:${MARKLETTO_APP_PORT:-8001}:8000"
+    volumes:
+      - config:/config:ro
+      - media:/data/media
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [markletto]
+    deploy:
+      resources:
+        limits:
+          cpus: "${MARKLETTO_APP_CPUS:-1.0}"
+          memory: ${MARKLETTO_APP_MEMORY:-512m}
+
+volumes:
+  config:
+  pgdata:
+  media:
+
+networks:
+  markletto:
+    # Host reverse proxy connections reach the published loopback port through
+    # this network gateway. Keep it in sync with MARKLETTO_FORWARDED_ALLOW_IPS.
+    ipam:
+      config:
+        - subnet: ${MARKLETTO_NETWORK_SUBNET:-172.28.0.0/24}

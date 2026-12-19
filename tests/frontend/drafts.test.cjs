@@ -16,10 +16,10 @@ const createResponse = (path = publicPath, status = 201, version) => ({
 });
 const jsonResponse = (status, headers = {}) => ({status, headers: new Headers(headers)});
 
-function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false, version = "", codeSettings, editorReady = true}) {
+function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false, version = "", codeSettings, editorReady = true, isSecureContext, locationProtocol = "https:"}) {
     const formListeners = new Map();
     const windowListeners = new Map();
-    const location = {protocol: "https:", href: origin + (articlePath || "/"), origin};
+    const location = {protocol: locationProtocol, href: origin + (articlePath || "/"), origin};
     const createField = (value, maxLength) => {
         const listeners = new Map();
         return {
@@ -77,6 +77,7 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         navigator: {locks},
         window: {
             location,
+            ...(isSecureContext === undefined ? {} : {isSecureContext}),
             history: {replaceState(_state, _title, path) { location.href = origin + path; }},
             addEventListener(name, callback) { windowListeners.set(name, callback); },
             removeEventListener(name, callback) {
@@ -336,6 +337,31 @@ test("code settings are persisted separately and sent only when changed", async 
     await editor.publish();
     assert.deepEqual(payloads[1], {code_settings: [{language: "python", collapse: false}]});
     assert.equal(editor.warning(), false);
+});
+
+
+test("publishing accepts localhost HTTP secure context and rejects insecure contexts", async () => {
+    const requests = [];
+    const fetch = async (url, options) => {
+        requests.push({url, options});
+        return createResponse("/public-id", 201, "1");
+    };
+    const httpEditor = openEditor({
+        fetch, isSecureContext: true, locationProtocol: "http:",
+        locks: {request: (_name, callback) => callback()},
+    });
+    httpEditor.change("title", "Localhost");
+    httpEditor.change("authorName", "Author");
+    httpEditor.change("markdown", "# Local");
+    await httpEditor.publish();
+    assert.equal(requests.length, 1);
+    assert.equal(httpEditor.state(), "clean");
+    const insecureEditor = openEditor({fetch, isSecureContext: false, locationProtocol: "http:"});
+    insecureEditor.change("title", "Insecure");
+    insecureEditor.change("markdown", "# Insecure");
+    await insecureEditor.publish();
+    assert.equal(requests.length, 1);
+    assert.equal(insecureEditor.status(), "Publishing requires a secure context (HTTPS or localhost).");
 });
 
 test("reading never registers a beforeunload handler", () => {

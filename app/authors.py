@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.config import normalize_host_authority
 from app.models import Author
 
 COOKIE_NAME = "__Host-markletto-author"
@@ -17,11 +18,27 @@ TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 router = APIRouter()
 
 
+def request_is_secure(request: Request) -> bool:
+    """Allow plain HTTP only in the explicitly configured localhost mode."""
+    expected = "http" if request.app.state.local_http_mode else "https"
+    return request.url.scheme == expected
+
+
+def request_has_trusted_host(request: Request) -> bool:
+    values = request.headers.getlist("host")
+    if len(values) != 1:
+        return False
+    scheme = request.url.scheme
+    authority = normalize_host_authority(values[0], scheme)
+    return authority is not None and authority in request.app.state.trusted_hosts
+
+
 def require_same_origin(request: Request) -> None:
-    # Browser writes require an exact trusted origin and a non-simple header.
-    # No CORS is enabled for author writes.
+    # Browser writes require an exact trusted origin, trusted Host and a
+    # non-simple header. No CORS is enabled for author writes.
     if (
-        request.url.scheme != "https"
+        not request_is_secure(request)
+        or not request_has_trusted_host(request)
         or request.headers.getlist("Origin") != [request.app.state.public_origin]
         or request.headers.getlist("X-Markletto-Intent") != ["author-write"]
     ):
@@ -37,7 +54,7 @@ WriteSession = Annotated[Session, Depends(write_session)]
 
 
 def author_token(request: Request) -> str | None:
-    if request.url.scheme != "https":
+    if not request_is_secure(request) or not request_has_trusted_host(request):
         return None
     token = request.cookies.get(COOKIE_NAME)
     if token is None or TOKEN_PATTERN.fullmatch(token) is None:
@@ -93,6 +110,8 @@ def rotate_author_token(session: Session, author_id: UUID) -> str:
 
 
 def set_author_cookie(response: Response, token: str) -> None:
+    # Secure cookies with the __Host- prefix are accepted on http://localhost
+    # because browsers treat localhost as a secure context.
     response.set_cookie(
         COOKIE_NAME,
         token,
