@@ -6,8 +6,10 @@ Markletto is a free, open-source editor for creating and publishing posts and ar
 
 Use it for short posts, blog articles, guides, notes, or any standalone page you want to share. A visual Markdown editor keeps writing simple, and an optional AI writing assistant helps you refine or generate text directly in your browser.
 
-[//]: # (**[Try Markletto]&#40;https://markletto.site;** · [Quick start]&#40;#quick-start&#41; · [Documentation]&#40;#documentation&#41;)
-[Quick start](#quick-start) · [Documentation](#documentation)
+**[Project website](https://markletto.tech/)** · **[Live demo](https://demo.markletto.tech/)** · [Quick start](#quick-start) · [Documentation](#documentation)
+
+- **Project website:** Learn more about Markletto and its current version.
+- **Live demo:** Try the Markletto editor online before installing it.
 
 ![Markletto editor](docs/assets/banner.png)
 
