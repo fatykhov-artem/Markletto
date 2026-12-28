@@ -12,6 +12,29 @@ document.addEventListener("DOMContentLoaded", () => {
     const dock = document.getElementById("bottom-navigation");
     const status = document.getElementById("editor-status");
     const overLimitFields = new WeakSet();
+    const SUCCESS_STATUS_TIMEOUT = 5000;
+    let statusTimer = null;
+
+    function cancelStatusTimer() {
+        if (statusTimer === null) return;
+        clearTimeout(statusTimer);
+        statusTimer = null;
+    }
+
+    function updateStatus(message, timeout = null) {
+        cancelStatusTimer();
+        status.textContent = message;
+        if (timeout !== null && message) {
+            statusTimer = setTimeout(() => {
+                statusTimer = null;
+                status.textContent = "";
+            }, timeout);
+        }
+    }
+
+    function showSuccessStatus(message) {
+        updateStatus(message, SUCCESS_STATUS_TIMEOUT);
+    }
 
     function fieldLimit(field) {
         const max = field?.maxLength;
@@ -220,17 +243,17 @@ document.addEventListener("DOMContentLoaded", () => {
             ? window.location.protocol === "https:"
             : window.isSecureContext;
         if (!secureContext) {
-            status.textContent = "Publishing requires a secure context (HTTPS or localhost).";
+            updateStatus("Publishing requires a secure context (HTTPS or localhost).");
             return;
         }
         const needsLock = !articlePath && form.dataset.newArticle === "true";
         if (needsLock && typeof navigator.locks?.request !== "function") {
-            status.textContent = "Publishing a new article requires a browser that supports Web Locks.";
+            updateStatus("Publishing a new article requires a browser that supports Web Locks.");
             return;
         }
         publishing = true;
         syncPublishButton();
-        status.textContent = "Publishing…";
+        updateStatus("Publishing…");
         const sent = snapshot();
         const payload = needsLock ? sent : Object.fromEntries(
             Object.entries(sent).filter(([field, value]) =>
@@ -264,8 +287,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 applyLocation(response);
                 if (etagVersion) version = etagVersion;
                 for (const field of Object.keys(sent)) unconfirmed.add(field);
-                status.textContent =
-                    "This article was already published. Your newer edits are still here; publish again to update it.";
+                updateStatus(
+                    "This article was already published. Your newer edits are still here; publish again to update it."
+                );
                 return;
             } else if (wasUpdate && response.status === 204) {
                 // A successful response saves exactly what was sent, not text
@@ -275,17 +299,18 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (response.status >= 500) rememberUnconfirmed();
                 if (response.status === 409 && wasUpdate) {
                     if (etagVersion) version = etagVersion;
-                    status.textContent =
+                    updateStatus(
                         "This article changed in another tab. Your edits are still here. " +
-                        "Publish again to replace the other version, or reload to get the latest version.";
+                        "Publish again to replace the other version, or reload to get the latest version."
+                    );
                 } else {
-                    status.textContent = response.status >= 500
+                    updateStatus(response.status >= 500
                         ? "Could not confirm publication. Your text is still in the editor."
                         : response.status === 404
                         ? "This article cannot be edited in this browser."
                         : response.status === 409
                             ? "This draft is already public. Your changes were not published."
-                            : "Could not publish. Your changes were not saved.";
+                            : "Could not publish. Your changes were not saved.");
                 }
                 return;
             }
@@ -293,12 +318,12 @@ document.addEventListener("DOMContentLoaded", () => {
             baseline = sent;
             unconfirmed.clear();
             trackChanges();
-            status.textContent = warningActive ? "Published. Newer edits are not published." : "Published.";
+            showSuccessStatus(warningActive ? "Published. Newer edits are not published." : "Published.");
         } catch {
             // A lost response doesn't prove the database rolled back. Retry
             // these fields even if the user has since reverted their values.
             rememberUnconfirmed();
-            status.textContent = "Could not confirm publication. Your text is still in the editor.";
+            updateStatus("Could not confirm publication. Your text is still in the editor.");
         } finally {
             publishing = false;
             syncPublishButton();

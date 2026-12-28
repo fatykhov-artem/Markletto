@@ -144,6 +144,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.mk-ui :is(.article-body,.markdown-content) .empty-line { min-height: var(--body-line); }
 .mk-ui :is(.article-body,.markdown-content) :is(h1,h2,h3,h4,p,blockquote,ul,ol,pre,hr) { margin: 0; }
 .mk-ui :is(.article-body,.markdown-content) :is(h1,h2,h3,h4) { font-weight: 700; line-height: 1.375; }
 .mk-ui :is(.article-body,.markdown-content) h1 { font-size: var(--h1-size); }

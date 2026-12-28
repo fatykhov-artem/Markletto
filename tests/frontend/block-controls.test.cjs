@@ -122,7 +122,7 @@ test("three independently created lists stay separate even across a blank text b
     const root = parseMarkdown("- One\n\n+ Two\n\n- Three");
     const {paragraph} = root.type.schema.nodes;
     const doc = root.type.create(null, [root.child(0), paragraph.create(), root.child(1), root.child(2)]);
-    assert.deepEqual(parseMarkdown(serializeMarkdown(doc)).toJSON(), root.toJSON());
+    assert.deepEqual(parseMarkdown(serializeMarkdown(doc)).toJSON(), doc.toJSON());
 });
 
 test("Delete from the end of a quote cannot nest a temporary image or break serialization", async () => {

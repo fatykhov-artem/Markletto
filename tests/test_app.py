@@ -488,6 +488,17 @@ async def test_markdown_preview_supports_required_formatting(client):
 
 
 @pytest.mark.anyio
+async def test_markdown_preview_renders_blank_lines_as_spacers(client):
+    marker = "\u200b"
+    source = f"First\n\n{marker}\n\n{marker}\n\nSecond"
+    response = await client.post("/preview", json={"markdown": source})
+    assert response.status_code == 200
+    assert response.text.count('<div class="empty-line"></div>') == 2
+    assert marker not in response.text
+    assert response.text.index("<p>First</p>") < response.text.index("empty-line") < response.text.index("<p>Second</p>")
+
+
+@pytest.mark.anyio
 async def test_markdown_preview_renders_multi_block_overlapping_formatting(client):
     source = (
         "**First paragraph.**\n\n"

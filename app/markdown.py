@@ -25,6 +25,7 @@ CODE_ALIASES = {
     "cxx": "cpp", "htm": "html",
 }
 COLLAPSED_CODE_LINES = 6
+EMPTY_LINE_MARKER = "\u200b"
 
 
 def normalize_code_language(value: str | None) -> str:
@@ -157,11 +158,40 @@ def render_image_caption(renderer, tokens, idx, options, env):
     return f"<figcaption>{caption}</figcaption>"
 
 
+def render_empty_line(renderer, tokens, idx, options, env):
+    return '<div class="empty-line"></div>\n'
+
+
+def _empty_line_rule(state):
+    tokens = state.tokens
+    index = 0
+    while index + 2 < len(tokens):
+        if (
+            tokens[index].type == "paragraph_open"
+            and tokens[index + 1].type == "inline"
+            and tokens[index + 2].type == "paragraph_close"
+        ):
+            children = tokens[index + 1].children or ()
+            if (
+                len(children) == 1
+                and children[0].type == "text"
+                and children[0].content == EMPTY_LINE_MARKER
+            ):
+                tokens[index:index + 3] = [Token("empty_line", "div", 0)]
+                index += 1
+                continue
+        index += 1
+
+
 for _figure_parser in (_parser, _highlighted_parser):
     _figure_parser.core.ruler.after("inline", "image_figures", _image_figure_rule)
+    _figure_parser.core.ruler.after("inline", "empty_lines", _empty_line_rule)
     _figure_parser.add_render_rule("image_figure_open", render_image_figure_open)
     _figure_parser.add_render_rule("image_figure_close", render_image_figure_close)
     _figure_parser.add_render_rule("image_caption", render_image_caption)
+    _figure_parser.add_render_rule("empty_line", render_empty_line)
+
+_description_parser.core.ruler.after("inline", "empty_lines", _empty_line_rule)
 
 
 def render_text_with_line_separators(tokens, index, _options, _env):
@@ -291,7 +321,7 @@ _cleaner = Cleaner(
             "code-language", "code-icon", "code-icon-copy", "code-chevron",
         },
         "div": {"table-scroll", "code-block", "code-toolbar", "code-actions",
-                "code-viewport", "code-footer"},
+                "code-viewport", "code-footer", "empty-line"},
         "button": {"icon-button", "copy-button", "expand-button"},
         "figure": {"image-block"},
     },

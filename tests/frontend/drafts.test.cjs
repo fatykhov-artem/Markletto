@@ -16,9 +16,35 @@ const createResponse = (path = publicPath, status = 201, version) => ({
 });
 const jsonResponse = (status, headers = {}) => ({status, headers: new Headers(headers)});
 
+function createTimers() {
+    let now = 0;
+    let nextId = 1;
+    const tasks = new Map();
+    return {
+        setTimeout(callback, delay = 0) {
+            const id = nextId++;
+            tasks.set(id, {at: now + Math.max(0, Number(delay) || 0), callback});
+            return id;
+        },
+        clearTimeout(id) { tasks.delete(id); },
+        advance(ms) {
+            now += ms;
+            const due = [...tasks.entries()]
+                .filter(([, task]) => task.at <= now)
+                .sort((left, right) => left[1].at - right[1].at || left[0] - right[0]);
+            for (const [id, task] of due) {
+                if (!tasks.has(id)) continue;
+                tasks.delete(id);
+                task.callback();
+            }
+        },
+    };
+}
+
 function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false, version = "", codeSettings, editorReady = true, isSecureContext, locationProtocol = "https:"}) {
     const formListeners = new Map();
     const windowListeners = new Map();
+    const timers = createTimers();
     const location = {protocol: locationProtocol, href: origin + (articlePath || "/"), origin};
     const createField = (value, maxLength) => {
         const listeners = new Map();
@@ -86,6 +112,8 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         },
         URL,
         fetch,
+        setTimeout: timers.setTimeout,
+        clearTimeout: timers.clearTimeout,
         crypto: {
             getRandomValues(bytes) {
                 for (let index = 0; index < bytes.length; index++) bytes[index] = (index * 37 + 11) % 256;
@@ -115,6 +143,7 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         buttonTitle: () => elements["publish-button"].attributes.title,
         disabled: () => elements["publish-button"].disabled,
         state: () => elements["bottom-navigation"].dataset.state,
+        advance: (ms) => timers.advance(ms),
     };
 }
 
@@ -304,8 +333,78 @@ test("edits made during publication remain dirty; the sent snapshot becomes the 
     complete({status: 204});
     await pending;
     assert.equal(editor.warning(), true);
+    assert.equal(editor.status(), "Published. Newer edits are not published.");
+    editor.advance(5000);
+    assert.equal(editor.status(), "");
     editor.change("title", "sent");
     assert.equal(editor.warning(), false);
+});
+
+test("successful status hides after five seconds and a repeat save restarts the timer", async () => {
+    const editor = openEditor({articlePath: publicPath, fetch: async () => ({status: 204})});
+    editor.change("title", "First");
+    await editor.publish();
+    assert.equal(editor.status(), "Published.");
+    editor.advance(4999);
+    assert.equal(editor.status(), "Published.");
+    editor.advance(1);
+    assert.equal(editor.status(), "");
+
+    editor.change("title", "Second");
+    await editor.publish();
+    editor.advance(3000);
+    assert.equal(editor.status(), "Published.");
+    editor.change("title", "Third");
+    await editor.publish();
+    editor.advance(3000);
+    assert.equal(editor.status(), "Published.", "the first timer must not hide the newer success");
+    editor.advance(1999);
+    assert.equal(editor.status(), "Published.");
+    editor.advance(1);
+    assert.equal(editor.status(), "");
+});
+
+test("errors stay visible, cancel a previous success timer and keep working with later timers", async () => {
+    const responses = [{status: 422}, {status: 204}, {status: 422}, {status: 204}];
+    const editor = openEditor({articlePath: publicPath, fetch: async () => responses.shift()});
+    editor.change("title", "First");
+    await editor.publish();
+    const failure = editor.status();
+    assert.match(failure, /Could not publish/);
+    editor.advance(60000);
+    assert.equal(editor.status(), failure);
+
+    editor.change("title", "Second");
+    await editor.publish();
+    assert.equal(editor.status(), "Published.");
+    editor.advance(3000);
+    editor.change("title", "Third");
+    await editor.publish();
+    assert.equal(editor.status(), failure);
+    editor.advance(60000);
+    assert.equal(editor.status(), failure, "the previous success timer cannot clear a later error");
+
+    await editor.publish();
+    assert.equal(editor.status(), "Published.");
+    editor.advance(5000);
+    assert.equal(editor.status(), "");
+});
+
+test("Publishing… stays until the request settles and then becomes a timed success", async () => {
+    let complete;
+    const result = new Promise((resolve) => { complete = resolve; });
+    const editor = openEditor({articlePath: publicPath, fetch: async () => result});
+    editor.change("title", "Slow");
+    const pending = editor.publish();
+    await Promise.resolve();
+    assert.equal(editor.status(), "Publishing…");
+    editor.advance(10000);
+    assert.equal(editor.status(), "Publishing…");
+    complete({status: 204});
+    await pending;
+    assert.equal(editor.status(), "Published.");
+    editor.advance(5000);
+    assert.equal(editor.status(), "");
 });
 
 test("republishing a change to the author leaves displayed title and Markdown out of the request", async () => {

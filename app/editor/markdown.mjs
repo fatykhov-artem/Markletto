@@ -96,6 +96,7 @@ function underlineRule(state, silent) {
     return true;
 }
 markdownIt.inline.ruler.before("escape", "underline", underlineRule);
+export const EMPTY_LINE_MARKER = "\u200b";
 const lineSeparator = "\u2028";
 markdownIt.core.ruler.after("text_join", "editor_line_separator", state => {
     for (const token of state.tokens) {
@@ -223,6 +224,14 @@ function emDelimiter(parent, index) {
 
 const serializer = new MarkdownSerializer({
     ...baseNodes,
+    paragraph(state, node, parent) {
+        if (!node.childCount && parent.type === schema.nodes.doc) {
+            state.write(EMPTY_LINE_MARKER);
+            state.closeBlock(node);
+            return;
+        }
+        baseNodes.paragraph(state, node);
+    },
     bullet_list: (state, node, parent, index) => renderList(state, node, parent, index, "*-", null),
     ordered_list: (state, node, parent, index) => renderList(state, node, parent, index, ".)", node.attrs.order),
     text(state, node, parent, index) {
@@ -297,7 +306,26 @@ const serializer = new MarkdownSerializer({
     },
 }, textOptions);
 
-export const parseMarkdown = source => parser.parse(source);
+function restoreEmptyParagraphs(node) {
+    if (node.isText) return node;
+    const children = [];
+    let changed = false;
+    node.forEach(child => {
+        const converted = restoreEmptyParagraphs(child);
+        if (converted !== child) changed = true;
+        children.push(converted);
+    });
+    const current = changed ? node.copy(Fragment.fromArray(children)) : node;
+    if (current.type === schema.nodes.paragraph && current.childCount === 1) {
+        const only = current.firstChild;
+        if (only.isText && only.text === EMPTY_LINE_MARKER && only.marks.length === 0) {
+            return schema.nodes.paragraph.create();
+        }
+    }
+    return current;
+}
+
+export const parseMarkdown = source => restoreEmptyParagraphs(parser.parse(source));
 const emptyParagraph = node => node.type === schema.nodes.paragraph && !node.childCount;
 
 function canonicalDisplay(node) {
@@ -309,10 +337,19 @@ function canonicalDisplay(node) {
 }
 
 function persistable(doc) {
+    // Keep intentional empty paragraphs between blocks, but never persist the
+    // trailing continuation placeholder(s) or temporary image slots.
+    let end = doc.childCount;
+    while (end > 0) {
+        const block = doc.child(end - 1);
+        if (block.type === schema.nodes.image_placeholder || emptyParagraph(block)) end -= 1;
+        else break;
+    }
     const blocks = [];
-    doc.forEach(block => {
-        if (block.type !== schema.nodes.image_placeholder && !emptyParagraph(block)) blocks.push(block);
-    });
+    for (let index = 0; index < end; index += 1) {
+        const block = doc.child(index);
+        if (block.type !== schema.nodes.image_placeholder) blocks.push(block);
+    }
     return doc.copy(Fragment.fromArray(blocks));
 }
 

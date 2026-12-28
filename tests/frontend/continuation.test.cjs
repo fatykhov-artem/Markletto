@@ -166,6 +166,61 @@ test("intentional user empty lines are preserved while the service block stays u
     assert.ok(isEmptyParagraph(state.doc.lastChild));
 });
 
+test("intentional empty lines between paragraphs survive publication and reopening", async () => {
+    const {openMarkdown, serializeMarkdown, parseMarkdown, markdownPreservesDocument, EMPTY_LINE_MARKER} = await codec();
+    const {createEditorState} = await engine();
+    const {TextSelection} = await import("prosemirror-state");
+    const {splitBlock} = await import("prosemirror-commands");
+
+    let state = createEditorState(openMarkdown("First\n\nTail").doc);
+    const apply = tr => { state = state.apply(tr); };
+    apply(state.tr.setSelection(TextSelection.create(state.doc, 6)));
+    splitBlock(state, apply);
+    splitBlock(state, apply);
+    assert.deepEqual(
+        state.doc.content.content.map(node => node.textContent),
+        ["First", "", "", "Tail", ""],
+    );
+    const markdown = serializeMarkdown(state.doc);
+    assert.equal(markdown, `First\n\n${EMPTY_LINE_MARKER}\n\n${EMPTY_LINE_MARKER}\n\nTail`);
+    assert.equal(markdownPreservesDocument(state.doc), true);
+
+    const reopened = openMarkdown(markdown);
+    assert.deepEqual(reopened.doc.toJSON(), state.doc.toJSON());
+    assert.equal(reopened.toMarkdown(state.doc), markdown);
+
+    let editing = createEditorState(reopened.doc);
+    editing = editing.apply(editing.tr.insertText("!", editing.doc.content.size - 3));
+    assert.equal(
+        reopened.toMarkdown(editing.doc),
+        `First\n\n${EMPTY_LINE_MARKER}\n\n${EMPTY_LINE_MARKER}\n\nTail!`,
+    );
+
+    const parsed = parseMarkdown(markdown);
+    assert.deepEqual(parsed.content.content.map(node => node.textContent),
+        ["First", "", "", "Tail"]);
+});
+
+test("empty line markers do not alter code blocks, inline text or trailing placeholders", async () => {
+    const {openMarkdown, serializeMarkdown, EMPTY_LINE_MARKER} = await codec();
+    const code = "```python\na = 1\n\nb = 2\n```";
+    assert.equal(openMarkdown(code).toMarkdown(openMarkdown(code).doc), code);
+    assert.equal(serializeMarkdown(openMarkdown(code).doc), code);
+    const withMarkerInCode = `\`\`\`\n${EMPTY_LINE_MARKER}\n\`\`\``;
+    assert.equal(openMarkdown(withMarkerInCode).toMarkdown(openMarkdown(withMarkerInCode).doc),
+        withMarkerInCode);
+    const inline = `Text ${EMPTY_LINE_MARKER} stays inline`;
+    const opened = openMarkdown(inline);
+    assert.equal(opened.doc.firstChild.textContent, inline);
+    assert.equal(opened.toMarkdown(opened.doc), inline);
+    const withTrailing = openMarkdown("First");
+    assert.equal(withTrailing.toMarkdown(withTrailing.doc), "First");
+    assert.equal(withTrailing.doc.childCount, 2);
+    assert.equal(withTrailing.doc.lastChild.childCount, 0);
+    const doubleTrailing = "First\n\nTail\n\n\n\n";
+    assert.equal(serializeMarkdown(openMarkdown(doubleTrailing).doc), "First\n\nTail");
+});
+
 test("the placeholder exists only in the single empty paragraph, not in the continuation block", () => {
     const css = readFileSync(join(__dirname, "../../app/static/css/design-system.css"), "utf8");
     assert.match(css, /\.visual-document > p:only-child:is\(:empty,:has\(> br\.ProseMirror-trailingBreak:only-child\)\)::before/);
