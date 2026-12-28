@@ -19,6 +19,10 @@ const createBlock = {
     divider: () => horizontal_rule.create(),
 };
 
+export function createImagePlaceholder() {
+    return createBlock.image();
+}
+
 function isEmpty(node) {
     if (node.isTextblock) return node.content.size === 0;
     if (node.type === image_placeholder) return true;

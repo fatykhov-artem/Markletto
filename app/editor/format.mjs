@@ -86,8 +86,20 @@ function canPersist(tr, parts) {
     return true;
 }
 
+function emptySelectionMarks(state, selection = state.selection) {
+    if (!(selection instanceof TextSelection) || !selection.empty) return null;
+    if (selection.$from.parent.type.spec.code) return null;
+    return state.storedMarks ?? selection.$from.marks();
+}
+
 export function activeFormat(state, kind) {
-    return formats.has(kind) && hasFormat(selectedText(state), state.schema.marks[kind]);
+    if (!formats.has(kind)) return false;
+    const type = state.schema.marks[kind];
+    const parts = selectedText(state);
+    if (parts.length) return hasFormat(parts, type);
+    if (kind === "link") return false;
+    const marks = emptySelectionMarks(state);
+    return !!marks && !!type.isInSet(marks);
 }
 
 function blockStyleSelection(state, selection = state.selection) {
@@ -386,8 +398,16 @@ export function applyCodeBlock(state) {
 export function applyFormat(state, kind, url, range = state.selection) {
     if (!formats.has(kind)) return null;
     const parts = selectedText(state, range);
-    if (!parts.length) return null;
     const type = state.schema.marks[kind];
+    if (!parts.length) {
+        if (kind === "link") return null;
+        const current = emptySelectionMarks(state, range);
+        if (!current) return null;
+        const marks = type.isInSet(current)
+            ? type.removeFromSet(current)
+            : type.create().addToSet(current);
+        return state.tr.setStoredMarks(marks);
+    }
     let mark;
     if (kind === "link" && url !== "") {
         const normalized = normalizeLinkUrl(url);
@@ -962,7 +982,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
         toolbar.dataset.blockKind = toolbarBlockKind();
         for (const button of buttons) {
             const kind = button.dataset.mark;
-            button.setAttribute("aria-pressed", String(hasFormat(parts, view.state.schema.marks[kind])));
+            button.setAttribute("aria-pressed", String(activeFormat(view.state, kind)));
             button.disabled = kind !== "link" && !applyFormat(view.state, kind);
         }
         syncMoreActions();

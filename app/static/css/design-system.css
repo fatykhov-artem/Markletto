@@ -1,5 +1,10 @@
 /* Markletto UI handoff, revision 4. Opt in with .mk-ui; the legacy UI is not themed. */
 
+/* Keep the classic scrollbar gutter reserved so centered content does not shift
+   when a page grows past the viewport and the scrollbar appears. Overlay
+   scrollbars are unaffected. */
+html { scrollbar-gutter: stable; }
+
 /* Official Google Fonts Noto Sans v42, self-hosted under SIL OFL 1.1. */
 @font-face {
   font-family: "Noto Sans";
@@ -1786,7 +1791,7 @@
   overflow: auto;
   scrollbar-width: thin;
   max-width: 100%;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
 }
 .mk-ui .code-block .code-viewport pre {
@@ -1806,8 +1811,12 @@
   color: inherit;
 }
 .mk-ui .code-block[data-collapsed="true"] .code-viewport {
-  max-height: calc(6 * var(--code-line) + 30px);
-  overflow-y: hidden;
+  max-height: none;
+  overflow-y: visible;
+}
+.mk-ui .code-block[data-collapsed="true"] .code-viewport pre {
+  max-height: calc(6 * var(--code-line));
+  overflow: clip;
 }
 .mk-ui .code-block .code-footer { border-top: 1px solid var(--code-border); display: flex; justify-content: center; }
 .mk-ui .code-block .expand-button {
@@ -1909,7 +1918,6 @@
   .mk-ui .code-block .code-viewport { padding: 12px; }
   .mk-ui .code-block .code-viewport pre { font-size: 13px; }
   .mk-ui .code-block .code-toolbar { padding-left: 12px; }
-  .mk-ui .code-block[data-collapsed="true"] .code-viewport { max-height: calc(6 * var(--code-line) + 24px); }
   .mk-ui .code-block .icon-button { min-height: 40px; min-width: 40px; }
   .mk-ui .code-block .resize-handle { width: 32px; height: 32px; }
   .markletto-editor .code-block-editor .code-editor-host .cm-content { font-size: 13px; }

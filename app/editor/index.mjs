@@ -52,8 +52,11 @@ if (mount) {
             });
         };
         const promptPanel = localAI && document.getElementById("ask-ai");
-        const state = createEditorState(doc);
-        const uploads = mountImageUploads(shell, () => view);
+        let uploads = null;
+        const state = createEditorState(doc, {
+            insertImages: (_view, files) => uploads?.insertImages(files) ?? false,
+        });
+        uploads = mountImageUploads(shell, () => view);
         const view = new EditorView(mount, {
             state: promptPanel ? state.reconfigure({plugins: [...state.plugins, aiResultHighlight()]}) : state,
             nodeViews: {

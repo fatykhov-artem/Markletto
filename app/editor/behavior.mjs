@@ -261,7 +261,22 @@ export const fenceEnter = (state, dispatch, view) => {
     return true;
 };
 
-function createMarkdownInput() {
+export function clipboardImageFiles(clipboardData) {
+    if (!clipboardData) return [];
+    const files = [];
+    for (const item of Array.from(clipboardData.items || [])) {
+        if (item?.kind !== "file" || !String(item.type || "").startsWith("image/")) continue;
+        const file = typeof item.getAsFile === "function" ? item.getAsFile() : null;
+        if (file) files.push(file);
+    }
+    if (files.length) return files;
+    for (const file of Array.from(clipboardData.files || [])) {
+        if (String(file?.type || "").startsWith("image/")) files.push(file);
+    }
+    return files;
+}
+
+function createMarkdownInput(options = {}) {
     let plainPastePending = false;
     let plainPasteTimer = null;
     const resetPlainPaste = () => {
@@ -287,8 +302,15 @@ function createMarkdownInput() {
                 },
                 paste(view, event) {
                     if (view.composing) return false;
-                    event.preventDefault();
                     const plainPaste = plainPastePending || event.shiftKey === true;
+                    const images = plainPaste ? [] : clipboardImageFiles(event.clipboardData);
+                    if (images.length && typeof options.insertImages === "function" &&
+                        options.insertImages(view, images)) {
+                        resetPlainPaste();
+                        event.preventDefault();
+                        return true;
+                    }
+                    event.preventDefault();
                     resetPlainPaste();
                     pasteMarkdown(view, event.clipboardData?.getData("text/plain"), {plain: plainPaste});
                     return true;
@@ -307,14 +329,14 @@ function createMarkdownInput() {
     });
 }
 
-export function createEditorState(doc) {
+export function createEditorState(doc, options = {}) {
     return EditorState.create({doc, plugins: [
         historyShortcutPlugin(),
         createHistoryPlugin(),
         continuationPlugin(),
         historyTrackerPlugin(),
         dividerGuardPlugin(),
-        createMarkdownInput(),
+        createMarkdownInput(options),
         keymap({
             Backspace: deleteImageBlock, Delete: deleteImageBlock,
             Enter: chainCommands(fenceEnter, newlineInCode, createParagraphNear, splitListItem(list_item), liftEmptyBlock, splitBlock),

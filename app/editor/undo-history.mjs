@@ -129,13 +129,17 @@ export function prepareHistoryTransaction(state, tr) {
     }
     const tracker = trackerKey.getState(state);
     const imageMeta = tr.getMeta(IMAGE_HISTORY_META);
-    if (imageMeta && tracker?.pendingImage?.id === imageMeta.id) {
+    const pending = tracker?.pendingImage;
+    if (imageMeta && pending?.ids?.includes(imageMeta.id)) {
         // Merge the async upload result into the placeholder insertion event.
         // Setting the same transaction time bypasses the 500 ms group delay,
         // while history still verifies that the two changes are adjacent.
-        tr.setTime(tracker.pendingImage.time);
-        tr.setMeta(editMetaKey, {kind: "image-complete", closeAfter: true});
-        return {tr, closeAfter: true};
+        // One paste can insert several placeholders: their completions share
+        // the insertion time and only the last one closes the history group.
+        tr.setTime(pending.time);
+        const closeAfter = pending.ids.length === 1;
+        tr.setMeta(editMetaKey, {kind: "image-complete", closeAfter});
+        return {tr, closeAfter};
     }
     const captionMeta = tr.getMeta(IMAGE_CAPTION_META);
     if (captionMeta) {
@@ -216,9 +220,13 @@ export function historyTrackerPlugin() {
                 }
                 if (!tr.docChanged) return previous;
                 const imageMeta = tr.getMeta(IMAGE_HISTORY_META);
-                if (info?.kind === "image-complete" ||
-                    (imageMeta && previous.pendingImage?.id === imageMeta.id)) {
-                    return {kind: info?.kind || "image-complete", pendingImage: null};
+                const pending = previous.pendingImage;
+                if (imageMeta && pending?.ids?.includes(imageMeta.id)) {
+                    const ids = pending.ids.filter(id => id !== imageMeta.id);
+                    return {kind: "image-complete", pendingImage: ids.length ? {ids, time: pending.time} : null};
+                }
+                if (info?.kind === "image-complete") {
+                    return {kind: "image-complete", pendingImage: null};
                 }
                 const defer = tr.getMeta(DEFER_HISTORY_CLOSE) === true;
                 const kind = info?.kind || (defer ? "image-placeholder" : classifyTransaction(oldState, tr));
@@ -227,7 +235,7 @@ export function historyTrackerPlugin() {
                     const before = placeholderIds(oldState.doc);
                     const after = placeholderIds(newState.doc);
                     const added = [...after].filter(id => !before.has(id));
-                    if (added.length === 1) pendingImage = {id: added[0], time: tr.time};
+                    if (added.length > 0) pendingImage = {ids: added, time: tr.time};
                 }
                 return {kind, pendingImage};
             },

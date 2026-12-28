@@ -1,9 +1,12 @@
-import {NodeSelection, Selection} from "prosemirror-state";
+import {Fragment, Slice} from "prosemirror-model";
+import {NodeSelection, Selection, TextSelection} from "prosemirror-state";
 import {redo, undo} from "prosemirror-history";
-import {dispatchBlockChange} from "./blocks.mjs";
+import {createImagePlaceholder, dispatchBlockChange} from "./blocks.mjs";
 import {createProgressAnimator} from "./ai/progress.mjs";
 import {safeImage} from "./markdown.mjs";
-import {IMAGE_CAPTION_META, IMAGE_HISTORY_META, historyBoundary, historyShortcut} from "./undo-history.mjs";
+import {
+    DEFER_HISTORY_CLOSE, IMAGE_CAPTION_META, IMAGE_HISTORY_META, historyBoundary, historyShortcut,
+} from "./undo-history.mjs";
 import {isMobileView} from "./mobile.mjs";
 
 const imagePath = /^\/media\/images\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -108,6 +111,23 @@ function hasDraggedFiles(dataTransfer) {
     const types = Array.from(dataTransfer.types || []);
     if (types.includes("Files")) return true;
     return Array.from(dataTransfer.files || []).length > 0;
+}
+
+export function insertPastedImages(state, files) {
+    const list = Array.from(files || []);
+    if (!list.length) return null;
+    const nodes = list.map(() => createImagePlaceholder());
+    const tr = state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0));
+    for (const node of nodes) {
+        if (!findSlot(tr.doc, node.attrs.id)) return null;
+    }
+    if (tr.doc.lastChild?.type === nodes[0].type) {
+        const {paragraph} = state.schema.nodes;
+        tr.insert(tr.doc.content.size, paragraph.create());
+        tr.setSelection(TextSelection.atEnd(tr.doc));
+    }
+    tr.setMeta(DEFER_HISTORY_CLOSE, true);
+    return {tr, slots: nodes.map((node, index) => ({id: node.attrs.id, file: list[index]}))};
 }
 
 function autoHeightCaption(field) {
@@ -324,6 +344,15 @@ export function mountImageUploads(shell, getView) {
             }
         }
         for (const imageView of imageViews) imageView.refresh?.();
+    }
+
+    function insertImages(files) {
+        const view = getView();
+        const result = insertPastedImages(view.state, files);
+        if (!result) return false;
+        dispatchBlockChange(view, result.tr);
+        for (const slot of result.slots) startPlaceholderUpload(slot.id, slot.file);
+        return true;
     }
 
     function bindDropzone(dropzone) {
@@ -863,5 +892,5 @@ export function mountImageUploads(shell, getView) {
             if (selection.target?.alive?.()) selection.open(file);
         }
     });
-    return {nodeView: placeholderNodeView, imageNodeView, openSelected, update};
+    return {nodeView: placeholderNodeView, imageNodeView, openSelected, update, insertImages};
 }
