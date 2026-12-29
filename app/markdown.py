@@ -245,11 +245,13 @@ _highlighted_parser.add_render_rule("fence", render_code_block)
 _highlighted_parser.add_render_rule("code_block", render_code_block)
 
 
-def image_src(value: str) -> str | None:
+def image_src(value: str, *, allow_external_images: bool = True) -> str | None:
     if "\\" in value or any(char.isspace() or ord(char) < 32 for char in value):
         return None
     if value.startswith("/") and not value.startswith("//"):
         return value
+    if not allow_external_images:
+        return None
     try:
         url = urlsplit(value)
         if url.scheme == "https" and url.hostname and url.username is None and url.password is None:
@@ -261,6 +263,12 @@ def image_src(value: str) -> str | None:
 
 def filter_attribute(tag: str, attr: str, value: str) -> str | None:
     return image_src(value) if (tag, attr) == ("img", "src") else value
+
+
+def filter_attribute_local_images(tag: str, attr: str, value: str) -> str | None:
+    if (tag, attr) == ("img", "src"):
+        return image_src(value, allow_external_images=False)
+    return value
 
 
 def image_details(source: str) -> Iterator[tuple[str, str]]:
@@ -297,45 +305,57 @@ def markdown_description(source: str) -> str:
     return text if len(text) <= 160 else text[:159].rstrip() + "…"
 
 
-_cleaner = Cleaner(
-    tags={
-        "p", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "blockquote",
-        "ol", "ul", "li", "a", "pre", "code", "br", "hr", "s", "u", "table", "thead",
-        "tbody", "tr", "th", "td", "span", "img", "div", "button", "figure", "figcaption",
+CLEANER_TAGS = {
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "blockquote",
+    "ol", "ul", "li", "a", "pre", "code", "br", "hr", "s", "u", "table", "thead",
+    "tbody", "tr", "th", "td", "span", "img", "div", "button", "figure", "figcaption",
+}
+CLEANER_ATTRIBUTES = {
+    "a": {"href", "title"}, "ol": {"start"}, "img": {"src", "alt", "title"},
+    "div": {
+        "tabindex", "role", "aria-label", "data-code-block", "data-collapse",
+        "data-collapsed", "data-code-footer",
     },
-    attributes={
-        "a": {"href", "title"}, "ol": {"start"}, "img": {"src", "alt", "title"},
-        "div": {
-            "tabindex", "role", "aria-label", "data-code-block", "data-collapse",
-            "data-collapsed", "data-code-footer",
-        },
-        "button": {
-            "type", "title", "aria-label", "aria-expanded", "data-copy-code", "data-expand-code",
-        },
-        "span": {"aria-hidden", "data-copy-label", "data-expand-label"},
+    "button": {
+        "type", "title", "aria-label", "aria-expanded", "data-copy-code", "data-expand-code",
     },
-    attribute_filter=filter_attribute,
-    allowed_classes={
-        "span": {
-            *{f"tok-{name}" for name in STANDARD_TYPES.values() if name},
-            "code-language", "code-icon", "code-icon-copy", "code-chevron",
-        },
-        "div": {"table-scroll", "code-block", "code-toolbar", "code-actions",
-                "code-viewport", "code-footer", "empty-line"},
-        "button": {"icon-button", "copy-button", "expand-button"},
-        "figure": {"image-block"},
+    "span": {"aria-hidden", "data-copy-label", "data-expand-label"},
+}
+CLEANER_CLASSES = {
+    "span": {
+        *{f"tok-{name}" for name in STANDARD_TYPES.values() if name},
+        "code-language", "code-icon", "code-icon-copy", "code-chevron",
     },
-    url_schemes={"http", "https", "mailto"},
-    link_rel="noopener noreferrer",
-)
+    "div": {"table-scroll", "code-block", "code-toolbar", "code-actions",
+            "code-viewport", "code-footer", "empty-line"},
+    "button": {"icon-button", "copy-button", "expand-button"},
+    "figure": {"image-block"},
+}
+
+
+def _cleaner_for(allow_external_images: bool) -> Cleaner:
+    return Cleaner(
+        tags=CLEANER_TAGS,
+        attributes=CLEANER_ATTRIBUTES,
+        attribute_filter=filter_attribute if allow_external_images else filter_attribute_local_images,
+        allowed_classes=CLEANER_CLASSES,
+        url_schemes={"http", "https", "mailto"},
+        link_rel="noopener noreferrer",
+    )
+
+
+_cleaner = _cleaner_for(True)
+_cleaner_local_images = _cleaner_for(False)
 
 
 def render_markdown(
-    source: str, *, highlight_code: bool = False, code_settings: list | None = None
+    source: str, *, highlight_code: bool = False, code_settings: list | None = None,
+    allow_external_images: bool = True,
 ) -> str:
     """Return sanitized HTML; never change the persisted source."""
     if highlight_code:
         html = _highlighted_parser.render(source, {"code_settings": code_settings or []})
     else:
         html = _parser.render(source)
-    return _cleaner.clean(html)
+    cleaner = _cleaner if allow_external_images else _cleaner_local_images
+    return cleaner.clean(html)

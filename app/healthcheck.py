@@ -1,4 +1,9 @@
-"""Container healthcheck for both HTTP and optional internal HTTPS mode."""
+"""Container healthcheck for HTTP or optional internal HTTPS mode.
+
+The default destination is the container loopback interface. An explicit
+override is restricted to loopback hosts so the healthcheck cannot be pointed
+at an arbitrary remote endpoint.
+"""
 
 from __future__ import annotations
 
@@ -7,11 +12,27 @@ import os
 import ssl
 import sys
 import urllib.request
+from ipaddress import ip_address
+from urllib.parse import urlsplit
+
+
+def _is_loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def health_url() -> str:
     override = os.environ.get("MARKLETTO_HEALTHCHECK_URL")
     if override:
+        parsed = urlsplit(override)
+        if parsed.scheme not in {"http", "https"} or not _is_loopback(parsed.hostname):
+            raise ValueError("MARKLETTO_HEALTHCHECK_URL must target a loopback host")
         return override
     tls = bool(os.environ.get("MARKLETTO_TLS_CERTFILE")) and bool(
         os.environ.get("MARKLETTO_TLS_KEYFILE")
@@ -23,7 +44,14 @@ def health_url() -> str:
 
 def check(timeout: float = 2.0) -> bool:
     url = health_url()
-    context = ssl._create_unverified_context() if url.startswith("https://") else None
+    parsed = urlsplit(url)
+    context = None
+    if url.startswith("https://"):
+        # Internal TLS can use a self-signed development certificate; the
+        # destination is restricted to loopback by health_url().
+        context = ssl._create_unverified_context()
+    if parsed.hostname and not _is_loopback(parsed.hostname):
+        raise ValueError("Healthcheck destination must be loopback")
     with urllib.request.urlopen(url, context=context, timeout=timeout) as response:
         if response.status != 200:
             return False

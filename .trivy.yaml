@@ -1,0 +1,9 @@
+scan:
+  scanners:
+    - vuln
+  ignore-unfixed: false
+severity:
+  - CRITICAL
+  - HIGH
+exit-code: 1
+ignorefile: .trivyignore.yaml

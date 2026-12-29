@@ -11,9 +11,16 @@ export function safeLink(value) {
     return !scheme || ["https", "http", "mailto"].includes(scheme) ? value : null;
 }
 
-export function safeImage(value) {
+let externalImagesAllowed = true;
+
+export function setAllowExternalImages(value) {
+    externalImagesAllowed = value !== false;
+}
+
+export function safeImage(value, {allowExternal = externalImagesAllowed} = {}) {
     if (!safeLink(value)) return null;
     if (value.startsWith("/") && !value.startsWith("//")) return value;
+    if (!allowExternal) return null;
     try {
         const url = new URL(value);
         if (url.protocol === "https:" && url.hostname && !url.username && !url.password) return value;

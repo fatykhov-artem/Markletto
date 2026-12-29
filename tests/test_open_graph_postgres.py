@@ -7,7 +7,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from PIL import Image
 
-from test_author_requests import ORIGIN, WRITE_HEADERS
+from test_author_requests import ORIGIN, WRITE_HEADERS, establish_session
 from test_drafts_postgres import apps, browser
 from test_media_postgres import article, media_apps, png, upload_headers
 
@@ -70,6 +70,7 @@ async def test_open_graph_uses_published_content_and_configured_origin(media_app
         browser(manager) as owner,
         browser(manager) as reader,
     ):
+        await establish_session(owner)
         title = 'A "title" & <example>'
         path = await publish(owner, {
             **article("# A heading\n\n**Bold** and [read the docs](https://example.test/)."),
@@ -127,6 +128,8 @@ async def test_open_graph_skips_nonpublic_and_missing_images_and_preserves_order
         browser(manager) as other,
         browser(manager) as reader,
     ):
+        await establish_session(owner)
+        await establish_session(other)
         private = await upload(other)
         missing = await upload(owner)
         first = await upload(owner)
@@ -174,6 +177,7 @@ async def test_open_graph_reports_first_image_metadata_and_alt(media_apps):
         browser(manager) as owner,
         browser(manager) as reader,
     ):
+        await establish_session(owner)
         first = await upload(owner, sized_png(320, 240))
         second = await upload(owner, sized_png(640, 480))
         path = await publish(owner, article(
@@ -211,6 +215,7 @@ async def test_legacy_article_url_redirects_and_short_url_has_no_route_conflicts
         browser(manager) as owner,
         browser(manager) as reader,
     ):
+        await establish_session(owner)
         image = await upload(owner, sized_png(12, 10))
         path = await publish(owner, article(f"![Photo]({image})"))
         public_id = UUID(path.rsplit("/", 1)[-1])

@@ -8,7 +8,7 @@ from asgi_lifespan import LifespanManager
 from sqlalchemy import text
 
 from app.media_cleanup import cleanup_unused_images
-from test_author_requests import COOKIE, WRITE_HEADERS
+from test_author_requests import COOKIE, WRITE_HEADERS, establish_session
 from test_drafts_postgres import apps, browser
 from test_media_postgres import article, media_apps, png, upload_headers
 
@@ -22,6 +22,8 @@ async def test_cleanup_removes_only_old_unused_images_and_orphans(media_apps):
     now = datetime.now(UTC)
     old = now - timedelta(hours=48)
     async with LifespanManager(app) as manager, browser(manager) as owner:
+        await establish_session(owner)
+
         async def upload():
             response = await owner.post("/media/images", headers=upload_headers(), content=png())
             assert response.status_code == 201
@@ -38,7 +40,10 @@ async def test_cleanup_removes_only_old_unused_images_and_orphans(media_apps):
 
         token_hash = sha256(owner.cookies[COOKIE].encode("ascii")).digest()
         with app.state.engine.begin() as conn:
-            author_id = conn.scalar(text("SELECT id FROM authors WHERE token_hash = :hash"), {"hash": token_hash})
+            author_id = conn.scalar(
+                text("SELECT author_id FROM browser_sessions WHERE token_hash = :hash"),
+                {"hash": token_hash},
+            )
             conn.execute(text(
                 "INSERT INTO articles (id, author_id, title, author_name, markdown) "
                 "VALUES (:id, :author, 'Draft with image', 'Author', :markdown)"

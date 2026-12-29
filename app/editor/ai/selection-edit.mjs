@@ -5,7 +5,10 @@ import {markdownPreservesDocument, parseMarkdown, serializeMarkdown} from "../ma
 import {dispatchBlockChange} from "../blocks.mjs";
 import {mountPromptPanel} from "./prompt-panel.mjs";
 import {contextMessages} from "./context.mjs";
-import {createHistoryStore, ephemeralScope, historyScope, isEphemeralScope, migrateHistory} from "./history.mjs";
+import {
+    createHistoryStore, ephemeralScope, historyScope, isEphemeralScope, migrateHistory,
+    purgeLegacyHistory, tabSessionStorage,
+} from "./history.mjs";
 import {isSheetView} from "../mobile.mjs";
 
 const resultKey = new PluginKey("ai-edit-result");
@@ -358,8 +361,8 @@ export function mountSelectionEdit(view, toolbar, panel, service) {
     const generate = page.querySelector("[data-ai-generate]");
     const form = page.getElementById("draft-editor");
     const titleField = page.getElementById("draft-title");
-    let storage;
-    try { storage = win?.localStorage; } catch { /* Storage restrictions must not affect the editor. */ }
+    try { purgeLegacyHistory(win?.localStorage); } catch { /* Storage restrictions must not affect the editor. */ }
+    const storage = tabSessionStorage(win);
     const initialScope = historyScope(form);
     let persistentHistory = !isEphemeralScope(initialScope);
     let scope = persistentHistory ? initialScope : ephemeralScope("new");

@@ -62,6 +62,7 @@
           action="{{ publish_path or url_for('publish_new_article').path }}"
           data-article-path="{{ article_path or '' }}"
           data-article-version="{{ draft.version if draft else '' }}"
+          data-allow-external-images="{{ 'true' if allow_external_images else 'false' }}"
           data-new-article="{{ 'false' if draft else 'true' }}"
           data-ai-scope="{% if article_path %}article:{{ article_path }}{% elif draft %}draft:{{ draft.id }}{% else %}new{% endif %}">
         <header class="article-header">

@@ -9,7 +9,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from sqlalchemy import text
 
-from test_author_requests import COOKIE, WRITE_HEADERS
+from test_author_requests import COOKIE, WRITE_HEADERS, establish_session
 from test_drafts_postgres import apps, browser
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -26,6 +26,7 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
     data = {"title": 'Article "<title>"', "author_name": "A <Writer>", "markdown": source}
     app = apps()
     async with LifespanManager(app) as manager, browser(manager) as owner, browser(manager) as reader:
+        await establish_session(owner)
         rejected = await owner.post("/articles", json=data)
         assert rejected.status_code == 403
         assert "set-cookie" not in rejected.headers
@@ -39,7 +40,8 @@ async def test_one_publish_action_creates_and_updates_public_article(apps, defau
 
         page = await reader.get(public)
         assert page.status_code == 200 and not reader.cookies
-        assert "no-store" in page.headers["cache-control"]
+        assert page.headers["cache-control"] == "private, no-cache"
+        assert "frame-ancestors https:" in page.headers["content-security-policy"]
         assert "<h1>First</h1>" in page.text and 'class="tok-' in page.text
         assert "<script>literal" not in page.text
         assert "A &lt;Writer&gt;" in page.text
@@ -126,6 +128,7 @@ async def test_article_limits_follow_settings_and_preserve_legacy_values(apps, m
     monkeypatch.setenv("AUTHOR_NAME_MAX_LENGTH", "60")
     app = apps()
     async with LifespanManager(app) as manager, browser(manager) as owner, browser(manager) as reader:
+        await establish_session(owner)
         editor = await owner.get("/")
         title_field = re.search(r'<textarea id="draft-title"[^>]*>', editor.text)[0]
         author_field = re.search(r'<textarea id="author-name"[^>]*>', editor.text)[0]
@@ -174,6 +177,7 @@ async def test_article_limits_follow_settings_and_preserve_legacy_values(apps, m
 
 async def test_public_article_uses_fallbacks_for_blank_title_and_author(apps):
     async with LifespanManager(apps()) as manager, browser(manager) as owner, browser(manager) as reader:
+        await establish_session(owner)
         created = await owner.post("/articles", json={
             "title": "   ", "author_name": "   ", "markdown": "Published content",
         }, headers=WRITE_HEADERS)
@@ -189,6 +193,7 @@ async def test_republish_changes_only_fields_submitted_by_the_editor(apps):
     byline = "Name\nSurname"
     app = apps()
     async with LifespanManager(app) as manager, browser(manager) as owner:
+        await establish_session(owner)
         created = await owner.post("/articles", json={
             "title": title, "author_name": byline, "markdown": source,
         }, headers=WRITE_HEADERS)
@@ -220,7 +225,7 @@ async def test_republish_changes_only_fields_submitted_by_the_editor(apps):
         assert (row.author_name, row.markdown) == (byline, "")
 
 
-async def test_first_publish_key_makes_retries_idempotent_and_recovers_a_lost_cookie(apps):
+async def test_first_publish_key_is_idempotent_and_never_recovers_rights(apps):
     from secrets import token_hex
 
     app = apps()
@@ -234,8 +239,10 @@ async def test_first_publish_key_makes_retries_idempotent_and_recovers_a_lost_co
         browser(manager) as fresh,
         browser(manager) as stranger,
     ):
+        await establish_session(owner)
         created = await owner.post("/articles", json=data, headers=headers)
         assert created.status_code == 201 and created.headers["etag"] == '"1"'
+        assert "__Host-markletto-author=" in created.headers["set-cookie"]
         location = created.headers["location"]
         original_token = owner.cookies[COOKIE]
         with app.state.engine.connect() as conn:
@@ -245,7 +252,8 @@ async def test_first_publish_key_makes_retries_idempotent_and_recovers_a_lost_co
 
         replay = await owner.post("/articles", json=data, headers=headers)
         assert replay.status_code == 200 and replay.headers["location"] == location
-        assert replay.headers["etag"] == '"1"' and "set-cookie" not in replay.headers
+        assert replay.headers["etag"] == '"1"'
+        assert owner.cookies[COOKIE] == original_token
         with app.state.engine.connect() as conn:
             assert conn.scalar(
                 text("SELECT count(*) FROM articles WHERE publish_key_hash = :hash"), {"hash": key_hash}
@@ -261,24 +269,32 @@ async def test_first_publish_key_makes_retries_idempotent_and_recovers_a_lost_co
             assert conn.scalar(text("SELECT markdown FROM articles WHERE public_id = :id"),
                                {"id": UUID(location.rsplit("/", 1)[-1])}) == "# Once"
 
-        # The first response with the new author's cookie was lost. Replaying
-        # the high-entropy key safely rotates and returns that author cookie.
+        # Replaying the key without a confirmed browser session returns the
+        # existing result but grants no cookie, permission or editing access.
         recovered = await fresh.post("/articles", json=data, headers=headers)
         assert recovered.status_code == 200 and recovered.headers["location"] == location
-        assert fresh.cookies[COOKIE] and fresh.cookies[COOKIE] != original_token
-        assert (await fresh.get(location)).status_code == 200
-        assert 'id="draft-title"' in (await fresh.get(location)).text
-        assert 'id="draft-title"' not in (await owner.get(location)).text
-        updated = await fresh.put(
+        assert "set-cookie" not in recovered.headers and COOKIE not in fresh.cookies
+        fresh_page = await fresh.get(location)
+        assert fresh_page.status_code == 200 and 'id="draft-title"' not in fresh_page.text
+        assert (await fresh.put(
             "/articles" + location, json={"markdown": "# Edited"},
             headers={**WRITE_HEADERS, "If-Match": '"1"'},
-        )
-        assert updated.status_code == 204
+        )).status_code == 404
 
-        # A key for an already-established author does not grant its cookie to
-        # a client that merely knows the key.
-        assert (await stranger.post("/author", headers=WRITE_HEADERS)).status_code == 204
+        # Even an established different browser knowing the key gets no rights.
+        await establish_session(stranger)
+        stranger_token = stranger.cookies[COOKIE]
+        old_key_replay = await stranger.post("/articles", json=data, headers=headers)
+        assert old_key_replay.status_code == 200 and old_key_replay.headers["location"] == location
+        assert "set-cookie" not in old_key_replay.headers
+        assert stranger.cookies[COOKIE] == stranger_token
+        assert (await stranger.put(
+            "/articles" + location, json={"markdown": "# Hijack"},
+            headers={**WRITE_HEADERS, "If-Match": '"1"'},
+        )).status_code == 404
+
         established_key = token_hex(32)
+        await establish_session(stranger)
         established = await stranger.post(
             "/articles", json={**data, "markdown": "# Established"},
             headers={**WRITE_HEADERS, "X-Markletto-Publish-Key": established_key},
@@ -291,6 +307,14 @@ async def test_first_publish_key_makes_retries_idempotent_and_recovers_a_lost_co
         )
         assert no_cookie_replay.status_code == 200
         assert "set-cookie" not in no_cookie_replay.headers
+
+        # First publish without any confirmed session is rejected before author creation.
+        unauthorized = await fresh.post(
+            "/articles", json={**data, "markdown": "# No session"},
+            headers={**WRITE_HEADERS, "X-Markletto-Publish-Key": token_hex(32)},
+        )
+        assert unauthorized.status_code == 403
+        assert "set-cookie" not in unauthorized.headers
 
 
 async def test_concurrent_first_publish_with_same_key_is_idempotent(apps):
@@ -306,6 +330,8 @@ async def test_concurrent_first_publish_with_same_key_is_idempotent(apps):
         browser(manager) as first,
         browser(manager) as second,
     ):
+        await establish_session(first)
+        second.cookies.set(COOKIE, first.cookies[COOKIE])
         answers = await asyncio.gather(
             first.post("/articles", json=data, headers=headers),
             second.post("/articles", json=data, headers=headers),
@@ -322,6 +348,7 @@ async def test_concurrent_first_publish_with_same_key_is_idempotent(apps):
 async def test_republish_version_conflict_preserves_other_tab_changes(apps):
     app = apps()
     async with LifespanManager(app) as manager, browser(manager) as owner:
+        await establish_session(owner)
         created = await owner.post(
             "/articles", headers=WRITE_HEADERS,
             json={"title": "Original", "author_name": "Author", "markdown": "Body"},

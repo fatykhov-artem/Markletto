@@ -23,8 +23,9 @@ existing development workflow and phone LAN testing.
    npm ci
    ```
 
-2. Copy `.env.example` to `.env` and fill in a random local password and the
-   matching DSN (empty values are rejected by Compose):
+2. Copy `.env.example` to `.env` and optionally fill in a random local
+   password and matching DSN (if left empty, the first-run init job generates
+   persistent credentials; existing values are preserved):
 
    ```sh
    MARKLETTO_POSTGRES_PASSWORD=<random-password>
@@ -54,7 +55,11 @@ existing development workflow and phone LAN testing.
    ```
 
 5. Open <https://localhost:8000/> in a browser that trusts the local
-   certificate. The container runs Alembic migrations before starting Uvicorn.
+   certificate. Compose runs separate one-shot `init`, `db-setup` and `migrate`
+   jobs before starting Uvicorn; the app uses the least-privilege runtime
+   database role and verifies that the schema is at head. `compose.dev.yaml`
+   enables `/docs` for local development only (`MARKLETTO_API_DOCS_ENABLED=true`)
+   and publishes the dev PostgreSQL port on loopback for tooling.
 
 The helper uses `compose.dev.yaml`. To stop the development stack:
 
@@ -77,6 +82,12 @@ npm run build:editor
 npm run build:css
 uv run --locked alembic upgrade head
 ```
+
+For production-like role separation, run `python -m app.db_setup` once with an
+admin DSN, then `python -m app.db_migrate` with the migration DSN before
+starting the app with the runtime DSN. The app entrypoint runs
+`python -m app.schema_check`; direct host-side Uvicorn runs skip that wrapper
+and should be pointed at an up-to-date test database.
 
 For a local HTTP development server on loopback, enable local HTTP mode
 explicitly:

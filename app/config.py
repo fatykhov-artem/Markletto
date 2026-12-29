@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -13,7 +13,13 @@ AUTHOR_NAME_MAX_LENGTH = 50
 MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_MEDIA_STORAGE_BYTES = 512 * 1024 * 1024
-MEDIA_ORPHAN_MIN_AGE_HOURS = 24
+MEDIA_ORPHAN_MIN_AGE_HOURS = 5
+ALLOW_EXTERNAL_IMAGES = True
+ALLOW_INDEXING = True
+API_DOCS_ENABLED = False
+RATE_LIMIT_WRITE_PER_MINUTE = 30
+RATE_LIMIT_UPLOAD_PER_MINUTE = 30
+RATE_LIMIT_PREVIEW_PER_MINUTE = 60
 
 
 def _validate_database_url(value: SecretStr) -> SecretStr:
@@ -26,6 +32,16 @@ def _validate_database_url(value: SecretStr) -> SecretStr:
         raise ValueError(message)
     if "dbname" in url.query:
         raise ValueError("Specify the database name only in the URL path, not in dbname")
+    host = (url.host or "").strip()
+    local_host = not host or host.lower() == "db" or _is_loopback_host(host)
+    if not local_host:
+        query = {str(key).lower(): str(item) for key, item in url.query.items()}
+        sslmode = query.get("sslmode", "").lower()
+        rootcert = query.get("sslrootcert", "").strip()
+        if sslmode != "verify-full" or not rootcert or not Path(rootcert).is_file():
+            raise ValueError(
+                "Remote MARKLETTO_DATABASE_URL requires sslmode=verify-full and a readable sslrootcert CA file"
+            )
     return value
 
 
@@ -115,7 +131,40 @@ class Settings(BaseSettings):
         default=MAX_MEDIA_STORAGE_BYTES, ge=1, validation_alias="MAX_MEDIA_STORAGE_BYTES"
     )
     media_orphan_min_age_hours: int = Field(
-        default=MEDIA_ORPHAN_MIN_AGE_HOURS, ge=1, validation_alias="MEDIA_ORPHAN_MIN_AGE_HOURS"
+        default=MEDIA_ORPHAN_MIN_AGE_HOURS, ge=1, le=720,
+        validation_alias=AliasChoices(
+            "MARKLETTO_MEDIA_ORPHAN_MIN_AGE_HOURS", "MEDIA_ORPHAN_MIN_AGE_HOURS"
+        ),
+    )
+    allow_external_images: bool = Field(
+        default=ALLOW_EXTERNAL_IMAGES,
+        validation_alias=AliasChoices("MARKLETTO_ALLOW_EXTERNAL_IMAGES", "ALLOW_EXTERNAL_IMAGES"),
+    )
+    allow_indexing: bool = Field(
+        default=ALLOW_INDEXING,
+        validation_alias=AliasChoices("MARKLETTO_ALLOW_INDEXING", "ALLOW_INDEXING"),
+    )
+    api_docs_enabled: bool = Field(
+        default=API_DOCS_ENABLED,
+        validation_alias=AliasChoices("MARKLETTO_API_DOCS_ENABLED", "API_DOCS_ENABLED"),
+    )
+    rate_limit_write_per_minute: int = Field(
+        default=RATE_LIMIT_WRITE_PER_MINUTE, ge=1, le=6000,
+        validation_alias=AliasChoices(
+            "MARKLETTO_RATE_LIMIT_WRITE_PER_MINUTE", "RATE_LIMIT_WRITE_PER_MINUTE"
+        ),
+    )
+    rate_limit_upload_per_minute: int = Field(
+        default=RATE_LIMIT_UPLOAD_PER_MINUTE, ge=1, le=6000,
+        validation_alias=AliasChoices(
+            "MARKLETTO_RATE_LIMIT_UPLOAD_PER_MINUTE", "RATE_LIMIT_UPLOAD_PER_MINUTE"
+        ),
+    )
+    rate_limit_preview_per_minute: int = Field(
+        default=RATE_LIMIT_PREVIEW_PER_MINUTE, ge=1, le=6000,
+        validation_alias=AliasChoices(
+            "MARKLETTO_RATE_LIMIT_PREVIEW_PER_MINUTE", "RATE_LIMIT_PREVIEW_PER_MINUTE"
+        ),
     )
 
     @field_validator("database_url", mode="before")

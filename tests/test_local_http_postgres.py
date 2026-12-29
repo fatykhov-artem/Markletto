@@ -69,7 +69,7 @@ async def test_local_http_author_publish_edit_cookie_and_image_flow(
                 },
             )
             assert published.status_code == 201
-            assert "set-cookie" not in published.headers
+            assert f"__Host-markletto-author={token}" in published.headers["set-cookie"]
             public_path = published.headers["location"]
             version_one = published.headers["etag"]
 
@@ -109,15 +109,20 @@ async def test_local_http_author_publish_edit_cookie_and_image_flow(
             )
             assert untrusted_host.status_code == 403
 
-    # A fresh browser without a cookie gets an owner identity on first publish.
+    # A fresh browser confirms an anonymous session before its first write;
+    # publishing uses that session and never issues a cookie itself.
     async with LifespanManager(create_app()) as manager:
         transport = httpx.ASGITransport(app=manager.app)
         async with httpx.AsyncClient(transport=transport, base_url=LOCAL_ORIGIN) as fresh:
+            author = await fresh.post("/author", headers=LOCAL_HEADERS)
+            assert author.status_code == 204
+            token = token_from(author)
             response = await fresh.post(
                 "/articles",
-                headers={**LOCAL_HEADERS, "X-Markletto-Publish-Key": token_urlsafe(32)},
+                headers={**LOCAL_HEADERS, **cookie_header(token),
+                         "X-Markletto-Publish-Key": token_urlsafe(32)},
                 json={"title": "Anonymous local", "author_name": "Anon", "markdown": "Hello"},
             )
             assert response.status_code == 201
             assert response.headers["location"].startswith("/")
-            assert token_from(response)
+            assert f"__Host-markletto-author={token}" in response.headers["set-cookie"]

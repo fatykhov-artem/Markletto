@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import secrets
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -18,7 +18,12 @@ from app.authors import router as author_router
 from app.config import Settings, trusted_host_authorities
 from app.db import build_engine
 from app.drafts import page_headers, router as drafts_router
-from app.media import router as media_router
+from app.media import MediaDecodeGate, router as media_router
+from app.media_cleanup import cleanup_loop
+from app.middleware import SecurityMiddleware
+from app.public_cache import PublicArticleCache
+from app.rate_limit import RateLimitMiddleware, SharedRateLimiter
+from app.security_log import log_event
 
 APP_DIR = Path(__file__).resolve().parent
 AI_WORKER_CSP = (
@@ -44,6 +49,16 @@ class JSONBodyLimitMiddleware:
         self.max_bytes = max_bytes
 
     async def too_large(self, scope, receive, send):
+        from app.rate_limit import classify_rate_limit
+
+        state = scope.get("state") or {}
+        path = scope.get("path", "")
+        classified = classify_rate_limit(scope.get("method", ""), path)
+        route = classified[1] if classified else "request-body"
+        log_event(
+            "request.too_large", status=413, route=route,
+            request_id=state.get("request_id"), reason="body_limit",
+        )
         response = JSONResponse(
             {"detail": "Request body too large"}, status_code=413, headers={"Cache-Control": "no-store"}
         )
@@ -97,19 +112,29 @@ class JSONBodyLimitMiddleware:
 
 def create_app() -> FastAPI:
     settings = Settings()
+    if settings.media_dir.resolve().is_relative_to((APP_DIR / "static").resolve()):
+        raise ValueError("MARKLETTO_MEDIA_DIR must be outside the static directory")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.engine = build_engine(settings)
-        app.state.media_upload_slots = asyncio.Semaphore(2)
-        app.state.media_write_lock = threading.Lock()
+        app.state.rate_limiter.set_engine(app.state.engine)
+        cleanup_task = asyncio.create_task(cleanup_loop(app))
         try:
             yield
         finally:
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
             app.state.engine.dispose()
 
-    app = FastAPI(title="Markletto", version=__version__, lifespan=lifespan)
-    app.add_middleware(JSONBodyLimitMiddleware, max_bytes=settings.max_json_body_bytes)
+    app = FastAPI(
+        title="Markletto", version=__version__, lifespan=lifespan,
+        docs_url="/docs" if settings.api_docs_enabled else None,
+        redoc_url="/redoc" if settings.api_docs_enabled else None,
+        openapi_url="/openapi.json" if settings.api_docs_enabled else None,
+    )
+    app.state.security_settings = settings
     app.state.public_origin = str(settings.public_origin).rstrip("/")
     app.state.local_http_mode = settings.local_http_mode
     app.state.trusted_hosts = trusted_host_authorities(
@@ -122,8 +147,19 @@ def create_app() -> FastAPI:
         "title": settings.title_max_length,
         "author_name": settings.author_name_max_length,
     }
-    if app.state.media_dir.is_relative_to((APP_DIR / "static").resolve()):
-        raise ValueError("MARKLETTO_MEDIA_DIR must be outside the static directory")
+    app.state.media_upload_slots = asyncio.Semaphore(2)
+    app.state.media_decode_gate = MediaDecodeGate()
+    app.state.media_write_lock = threading.Lock()
+    app.state.public_cache = PublicArticleCache()
+    app.state.rate_limiter = SharedRateLimiter(budgets={
+        "write": settings.rate_limit_write_per_minute,
+        "upload": settings.rate_limit_upload_per_minute,
+        "preview": settings.rate_limit_preview_per_minute,
+    })
+    app.add_middleware(JSONBodyLimitMiddleware, max_bytes=settings.max_json_body_bytes)
+    app.add_middleware(RateLimitMiddleware, limiter=app.state.rate_limiter)
+    app.add_middleware(SecurityMiddleware, local_http_mode=settings.local_http_mode)
+
     app.include_router(author_router)
     app.include_router(drafts_router)
     app.include_router(media_router)
@@ -172,6 +208,8 @@ def create_app() -> FastAPI:
         editor_theme_switcher_enabled=settings.theme_switcher_enabled,
         title_max_length=settings.title_max_length,
         author_name_max_length=settings.author_name_max_length,
+        allow_external_images=settings.allow_external_images,
+        allow_indexing=settings.allow_indexing,
         static_url=static_url,
     )
 
@@ -179,8 +217,15 @@ def create_app() -> FastAPI:
     def home(request: Request):
         nonce = secrets.token_urlsafe(16)
         return app.state.templates.TemplateResponse(
-            request=request, name="index.html",
-            context={"csp_nonce": nonce}, headers=page_headers(nonce)
+            request, "index.html",
+            {"csp_nonce": nonce},
+            headers=page_headers(
+                nonce,
+                allow_external_images=settings.allow_external_images,
+                allow_indexing=settings.allow_indexing,
+                embeddable=False,
+                local_http_mode=settings.local_http_mode,
+            ),
         )
 
     @app.get("/health", responses={503: {"description": "PostgreSQL unavailable"}})

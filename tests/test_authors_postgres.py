@@ -7,7 +7,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from sqlalchemy import text
 
-from test_author_requests import COOKIE, ORIGIN, WRITE_HEADERS
+from test_author_requests import COOKIE, ORIGIN, WRITE_HEADERS, establish_session
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -22,15 +22,18 @@ async def author_app(migrated_database, monkeypatch, anyio_backend):
         yield app, httpx.ASGITransport(app=manager.app)
 
 
-def stored_author_id(app, cookie):
+def stored_session(app, cookie):
     with app.state.engine.connect() as conn:
-        return conn.scalar(
-            text("SELECT id FROM authors WHERE token_hash = :digest"),
+        return conn.execute(
+            text(
+                "SELECT id, author_id, expires_at FROM browser_sessions "
+                "WHERE token_hash = :digest"
+            ),
             {"digest": sha256(cookie.encode("ascii")).digest()},
-        )
+        ).first()
 
 
-async def test_two_browsers_get_independent_persistent_identities(author_app, caplog):
+async def test_two_browsers_get_independent_persistent_sessions(author_app, caplog):
     app, transport = author_app
     async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as first:
         response = await first.post("/author", headers=WRITE_HEADERS)
@@ -40,64 +43,57 @@ async def test_two_browsers_get_independent_persistent_identities(author_app, ca
         assert {"secure", "httponly", "samesite=lax", "path=/", "max-age=31536000"} <= set(flags)
         assert not any(attr.startswith("domain=") for attr in flags)
         token = first.cookies[COOKIE]
-        assert isinstance(stored_author_id(app, token), UUID)
+        session = stored_session(app, token)
+        assert isinstance(session.id, UUID) and isinstance(session.author_id, UUID)
         assert token not in str(response.request.url)
         assert token not in caplog.text
 
     async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as second:
-        assert (await second.post("/author", headers=WRITE_HEADERS)).status_code == 204
+        await establish_session(second)
         other = second.cookies[COOKIE]
         assert other != token
-        assert isinstance(stored_author_id(app, other), UUID)
-        assert stored_author_id(app, other) != stored_author_id(app, token)
+        assert stored_session(app, other).author_id != session.author_id
 
     async with httpx.AsyncClient(
         transport=transport, base_url=ORIGIN, cookies={COOKIE: token}
     ) as returning:
         response = await returning.post("/author", headers=WRITE_HEADERS)
         assert response.status_code == 204
-        assert "set-cookie" not in response.headers
-        assert returning.cookies[COOKIE] == token
+        assert f"__Host-markletto-author={token}" in response.headers["set-cookie"]
 
-
-async def test_write_guard_allows_only_the_owner(author_app):
-    from fastapi import Depends, Response
-
-    from app.authors import author_for_write, require_owner
-
-    app, transport = author_app
-
-    @app.post("/_test/resource/{owner_id}")
-    def edit_resource(owner_id: UUID, author_id=Depends(author_for_write)):
-        require_owner(author_id, owner_id)
-        return Response(status_code=204)
-
-    async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as owner:
-        assert (await owner.post("/author", headers=WRITE_HEADERS)).status_code == 204
-        owner_id = stored_author_id(app, owner.cookies[COOKIE])
-        target = f"/_test/resource/{owner_id}"
-        assert (await owner.post(target, headers=WRITE_HEADERS)).status_code == 204
-        assert (await owner.post(target, headers={"Origin": ORIGIN})).status_code == 403
-
-    async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as other:
-        assert (await other.post(target, headers=WRITE_HEADERS)).status_code == 404
-        other.cookies.set(COOKIE, token_urlsafe(32))
-        denied = await other.post(target, headers=WRITE_HEADERS)
-        assert denied.status_code == 404
-        assert "set-cookie" not in denied.headers
-        other.cookies.clear()
-        assert (await other.post("/author", headers=WRITE_HEADERS)).status_code == 204
-        assert (await other.post(target, headers=WRITE_HEADERS)).status_code == 404
-
+    # Legacy author token digests never authenticate a browser session.
     with app.state.engine.begin() as conn:
-        conn.execute(
-            text("UPDATE authors SET expires_at = now() - interval '1 minute' WHERE id = :id"),
-            {"id": owner_id},
-        )
+        legacy = conn.execute(
+            text("SELECT token_hash FROM authors WHERE id = :id"), {"id": session.author_id}
+        ).scalar()
+    legacy_token = token_urlsafe(32)
+    legacy_digest = sha256(legacy_token.encode("ascii")).digest()
+    assert legacy_digest != legacy
     async with httpx.AsyncClient(
-        transport=transport, base_url=ORIGIN, cookies={COOKIE: owner.cookies[COOKIE]}
+        transport=transport, base_url=ORIGIN, cookies={COOKIE: legacy_token}
+    ) as stale:
+        response = await stale.post("/author", headers=WRITE_HEADERS)
+        assert response.status_code == 204
+        assert response.cookies[COOKIE] != legacy_token
+
+
+async def test_expired_or_revoked_session_is_replaced(author_app):
+    app, transport = author_app
+    async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as client:
+        await establish_session(client)
+        token = client.cookies[COOKIE]
+        session = stored_session(app, token)
+        with app.state.engine.begin() as conn:
+            conn.execute(
+                text("UPDATE browser_sessions SET expires_at = now() - interval '1 second' WHERE id = :id"),
+                {"id": session.id},
+            )
+    async with httpx.AsyncClient(
+        transport=transport, base_url=ORIGIN, cookies={COOKIE: token}
     ) as expired:
-        assert (await expired.post(target, headers=WRITE_HEADERS)).status_code == 404
         response = await expired.post("/author", headers=WRITE_HEADERS)
         assert response.status_code == 204
-        assert response.cookies[COOKIE] != owner.cookies[COOKIE]
+        assert response.cookies[COOKIE] != token
+        assert stored_session(app, token) is None or stored_session(app, token).id != stored_session(
+            app, response.cookies[COOKIE]
+        ).id

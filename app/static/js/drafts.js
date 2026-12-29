@@ -141,12 +141,32 @@ document.addEventListener("DOMContentLoaded", () => {
         ? publishButton.dataset.editorReady === "true"
         : publishButton?.disabled !== true;
     function makePublishKey() {
+        if (typeof globalThis.crypto?.getRandomValues !== "function") return null;
         const bytes = new Uint8Array(32);
-        if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
-        else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        globalThis.crypto.getRandomValues(bytes);
         return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
     }
     const publishKey = makePublishKey();
+    async function ensureSession() {
+        let response;
+        try {
+            response = await fetch("/author", {
+                ...fetchOptions,
+                method: "POST",
+                headers: {"X-Markletto-Intent": "author-write"},
+            });
+        } catch {
+            const error = new Error("session");
+            error.session = true;
+            throw error;
+        }
+        if (response.status !== 204) {
+            const error = new Error("session");
+            error.session = true;
+            error.status = response.status;
+            throw error;
+        }
+    }
     function responseVersion(response) {
         const raw = response.headers?.get?.("etag");
         if (!raw) return null;
@@ -251,6 +271,10 @@ document.addEventListener("DOMContentLoaded", () => {
             updateStatus("Publishing a new article requires a browser that supports Web Locks.");
             return;
         }
+        if (!articlePath && !publishKey) {
+            updateStatus("Publishing requires a browser with a secure random generator.");
+            return;
+        }
         publishing = true;
         syncPublishButton();
         updateStatus("Publishing…");
@@ -263,7 +287,8 @@ document.addEventListener("DOMContentLoaded", () => {
             for (const field of Object.keys(payload)) unconfirmed.add(field);
         }
         const wasUpdate = !!articlePath;
-        const request = () => {
+        const request = async () => {
+            if (!articlePath) await ensureSession();
             const method = articlePath ? "PUT" : "POST";
             const headers = {...writeHeaders};
             if (method === "POST" && needsLock) headers["X-Markletto-Publish-Key"] = publishKey;
@@ -303,6 +328,8 @@ document.addEventListener("DOMContentLoaded", () => {
                         "This article changed in another tab. Your edits are still here. " +
                         "Publish again to replace the other version, or reload to get the latest version."
                     );
+                } else if (response.status === 429) {
+                    updateStatus("Too many requests. Wait a moment and try again. Your text is still in the editor.");
                 } else {
                     updateStatus(response.status >= 500
                         ? "Could not confirm publication. Your text is still in the editor."
@@ -319,11 +346,17 @@ document.addEventListener("DOMContentLoaded", () => {
             unconfirmed.clear();
             trackChanges();
             showSuccessStatus(warningActive ? "Published. Newer edits are not published." : "Published.");
-        } catch {
+        } catch (error) {
             // A lost response doesn't prove the database rolled back. Retry
             // these fields even if the user has since reverted their values.
             rememberUnconfirmed();
-            updateStatus("Could not confirm publication. Your text is still in the editor.");
+            if (error?.status === 429) {
+                updateStatus("Too many requests. Wait a moment and try again. Your text is still in the editor.");
+            } else if (error?.session) {
+                updateStatus("Could not confirm this browser's editing session. Your text is still in the editor.");
+            } else {
+                updateStatus("Could not confirm publication. Your text is still in the editor.");
+            }
         } finally {
             publishing = false;
             syncPublishButton();

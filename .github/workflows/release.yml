@@ -22,6 +22,43 @@ env:
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
 
 jobs:
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: true
+      - name: Audit locked Python dependencies (linux amd64)
+        # CVE-2026-137940 in Pillow has no fixed release yet; review by 2027-03-31.
+        run: >-
+          uv audit --frozen --python-version 3.12
+          --python-platform x86_64-unknown-linux-gnu
+          --ignore-until-fixed CVE-2026-137940
+      - name: Audit locked Python dependencies (linux arm64)
+        run: >-
+          uv audit --frozen --python-version 3.12
+          --python-platform aarch64-unknown-linux-gnu
+          --ignore-until-fixed CVE-2026-137940
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.24.0"
+          cache: npm
+      - name: Audit locked Node dependencies including build packages
+        run: npm audit --package-lock-only --ignore-scripts --include=dev --audit-level=high
+      - name: Scan tracked files and history for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
   verify:
     runs-on: ubuntu-latest
     outputs:
@@ -30,7 +67,7 @@ jobs:
       owner: ${{ steps.version.outputs.owner }}
     services:
       postgres:
-        image: postgres:17.9-alpine
+        image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
         env:
           POSTGRES_DB: markletto_test
           POSTGRES_USER: markletto
@@ -45,11 +82,11 @@ jobs:
     env:
       MARKLETTO_TEST_DATABASE_URL: postgresql+psycopg://markletto:markletto_ci_test@127.0.0.1:5432/markletto_test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Validate release tag and version
@@ -73,7 +110,7 @@ jobs:
             echo "prerelease=$prerelease"
             echo "owner=$owner"
           } >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.13"
           enable-cache: true
@@ -81,9 +118,9 @@ jobs:
         run: uv sync --locked
       - name: Run backend and PostgreSQL integration tests
         run: uv run --locked pytest
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.12.0"
+          node-version: "22.24.0"
           cache: npm
       - name: Install locked Node dependencies
         run: npm ci --no-audit --no-fund
@@ -113,7 +150,7 @@ jobs:
             docker compose -f "$RUNNER_TEMP/markletto-compose.yaml" publish --dry-run -y ghcr.io/example/markletto-compose:ci
 
   build:
-    needs: verify
+    needs: [verify, security]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -121,14 +158,14 @@ jobs:
     outputs:
       digest: ${{ steps.publish.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
       - name: Resolve release commit
         id: commit
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build release image for readiness checks
         run: |
           docker build --load \
@@ -143,6 +180,10 @@ jobs:
           services:
             init:
               image: markletto:release
+            db-setup:
+              image: markletto:release
+            migrate:
+              image: markletto:release
             app:
               image: markletto:release
           YAML
@@ -156,13 +197,39 @@ jobs:
           MARKLETTO_HTTP_PORT: "18000"
         run: |
           docker compose -f compose.yaml -f "$RUNNER_TEMP/compose.release.yaml" -p markletto-release-smoke down -v || true
-      - uses: docker/login-action@v4
+      - name: Build arm64 release image for readiness checks
+        run: |
+          docker buildx build --platform linux/arm64 --load \
+            --build-arg APP_VERSION="${{ needs.verify.outputs.version }}" \
+            --build-arg VCS_REF="${{ steps.commit.outputs.sha }}" \
+            -t markletto:release-arm64 .
+      - name: Scan built amd64 release image for CRITICAL/HIGH vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: markletto:release
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "false"
+          trivy-config: .trivy.yaml
+          version: v0.77.0
+      - name: Scan built arm64 release image for CRITICAL/HIGH vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: markletto:release-arm64
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "false"
+          trivy-config: .trivy.yaml
+          version: v0.77.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ needs.verify.outputs.owner }}/markletto
           tags: |
@@ -170,7 +237,7 @@ jobs:
             type=raw,value=latest,enable=${{ needs.verify.outputs.prerelease == 'false' }}
       - name: Build and publish versioned multi-arch image
         id: publish
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -186,16 +253,16 @@ jobs:
           cache-to: type=gha,mode=max
 
   compose-artifact:
-    needs: [verify, build]
+    needs: [verify, build, security]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -228,16 +295,16 @@ jobs:
           fi
 
   release:
-    needs: [verify, build, compose-artifact]
+    needs: [verify, build, compose-artifact, security]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Generate release notes

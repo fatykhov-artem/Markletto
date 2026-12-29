@@ -4,16 +4,50 @@ name: markletto
 # first-run configuration, and persistent named volumes.
 # Public production deployments use compose.prod.yaml with HTTPS.
 
+x-app-environment: &app-environment
+  MARKLETTO_LOCAL_HTTP_MODE: "true"
+  MARKLETTO_PUBLIC_ORIGIN: "http://localhost:${MARKLETTO_HTTP_PORT:-8000}"
+  MARKLETTO_MEDIA_DIR: /data/media
+  MARKLETTO_LISTEN_PORT: "8000"
+  AI_ENABLED: "${AI_ENABLED:-true}"
+  DEFAULT_THEME: "${DEFAULT_THEME:-dark}"
+  THEME_SWITCHER_ENABLED: "${THEME_SWITCHER_ENABLED:-true}"
+  TITLE_MAX_LENGTH: "${TITLE_MAX_LENGTH:-100}"
+  AUTHOR_NAME_MAX_LENGTH: "${AUTHOR_NAME_MAX_LENGTH:-50}"
+  MAX_JSON_BODY_BYTES: "${MAX_JSON_BODY_BYTES:-4194304}"
+  MAX_IMAGE_UPLOAD_BYTES: "${MAX_IMAGE_UPLOAD_BYTES:-5242880}"
+  MAX_MEDIA_STORAGE_BYTES: "${MAX_MEDIA_STORAGE_BYTES:-536870912}"
+  MARKLETTO_MEDIA_ORPHAN_MIN_AGE_HOURS: "${MARKLETTO_MEDIA_ORPHAN_MIN_AGE_HOURS:-${MEDIA_ORPHAN_MIN_AGE_HOURS:-5}}"
+  MARKLETTO_ALLOW_EXTERNAL_IMAGES: "${MARKLETTO_ALLOW_EXTERNAL_IMAGES:-true}"
+  MARKLETTO_ALLOW_INDEXING: "${MARKLETTO_ALLOW_INDEXING:-true}"
+  MARKLETTO_API_DOCS_ENABLED: "${MARKLETTO_API_DOCS_ENABLED:-false}"
+  MARKLETTO_RATE_LIMIT_WRITE_PER_MINUTE: "${MARKLETTO_RATE_LIMIT_WRITE_PER_MINUTE:-30}"
+  MARKLETTO_RATE_LIMIT_UPLOAD_PER_MINUTE: "${MARKLETTO_RATE_LIMIT_UPLOAD_PER_MINUTE:-30}"
+  MARKLETTO_RATE_LIMIT_PREVIEW_PER_MINUTE: "${MARKLETTO_RATE_LIMIT_PREVIEW_PER_MINUTE:-60}"
+
 services:
   init:
     image: ${MARKLETTO_REGISTRY:-ghcr.io}/${MARKLETTO_IMAGE_OWNER:-fatykhov-artem}/markletto:${MARKLETTO_VERSION:-0.0.1}
     entrypoint: ["python", "-m", "app.init_config"]
     environment:
       MARKLETTO_CONFIG_DIR: /config
+      MARKLETTO_RUNTIME_CONFIG_DIR: /appconfig
+      MARKLETTO_MIGRATION_CONFIG_DIR: /migrateconfig
       MARKLETTO_POSTGRES_DB: ${MARKLETTO_POSTGRES_DB:-markletto}
       MARKLETTO_POSTGRES_USER: ${MARKLETTO_POSTGRES_USER:-markletto}
+      MARKLETTO_MIGRATION_USER: ${MARKLETTO_MIGRATION_USER:-markletto_owner}
+      MARKLETTO_RUNTIME_USER: ${MARKLETTO_RUNTIME_USER:-markletto_app}
+      MARKLETTO_POSTGRES_PASSWORD: ${MARKLETTO_POSTGRES_PASSWORD:-}
+      MARKLETTO_DATABASE_URL: ${MARKLETTO_DATABASE_URL:-}
+      MARKLETTO_POSTGRES_OWNER_PASSWORD: ${MARKLETTO_POSTGRES_OWNER_PASSWORD:-}
+      MARKLETTO_POSTGRES_APP_PASSWORD: ${MARKLETTO_POSTGRES_APP_PASSWORD:-}
+      MARKLETTO_APP_DATABASE_URL: ${MARKLETTO_APP_DATABASE_URL:-}
+      MARKLETTO_MIGRATION_DATABASE_URL: ${MARKLETTO_MIGRATION_DATABASE_URL:-}
     volumes:
       - config:/config
+      - appconfig:/appconfig
+      - migrateconfig:/migrateconfig
+    network_mode: none
     restart: "no"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -24,7 +58,7 @@ services:
           memory: ${MARKLETTO_INIT_MEMORY:-128m}
 
   db:
-    image: postgres:17.9-alpine
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${MARKLETTO_POSTGRES_DB:-markletto}
@@ -46,11 +80,71 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    networks: [markletto]
     deploy:
       resources:
         limits:
           cpus: "${MARKLETTO_DB_CPUS:-1.0}"
           memory: ${MARKLETTO_DB_MEMORY:-512m}
+
+  db-setup:
+    image: ${MARKLETTO_REGISTRY:-ghcr.io}/${MARKLETTO_IMAGE_OWNER:-fatykhov-artem}/markletto:${MARKLETTO_VERSION:-0.0.1}
+    entrypoint: ["python", "-m", "app.db_setup"]
+    environment:
+      MARKLETTO_ADMIN_DATABASE_URL_FILE: /config/admin_database_url
+      MARKLETTO_OWNER_DATABASE_URL_FILE: /migrateconfig/owner_database_url
+      MARKLETTO_APP_DATABASE_URL_FILE: /appconfig/app_database_url
+    volumes:
+      - config:/config:ro
+      - appconfig:/appconfig:ro
+      - migrateconfig:/migrateconfig:ro
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [markletto]
+    deploy:
+      resources:
+        limits:
+          cpus: "${MARKLETTO_INIT_CPUS:-0.5}"
+          memory: ${MARKLETTO_INIT_MEMORY:-128m}
+
+  migrate:
+    image: ${MARKLETTO_REGISTRY:-ghcr.io}/${MARKLETTO_IMAGE_OWNER:-fatykhov-artem}/markletto:${MARKLETTO_VERSION:-0.0.1}
+    entrypoint: ["python", "-m", "app.db_migrate"]
+    environment:
+      MARKLETTO_DATABASE_URL_FILE: /migrateconfig/owner_database_url
+      MARKLETTO_LOCAL_HTTP_MODE: "true"
+      MARKLETTO_PUBLIC_ORIGIN: "http://localhost:${MARKLETTO_HTTP_PORT:-8000}"
+      MARKLETTO_RUNTIME_USER: ${MARKLETTO_RUNTIME_USER:-markletto_app}
+    volumes:
+      - migrateconfig:/migrateconfig:ro
+    depends_on:
+      db-setup:
+        condition: service_completed_successfully
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [markletto]
+    deploy:
+      resources:
+        limits:
+          cpus: "${MARKLETTO_INIT_CPUS:-0.5}"
+          memory: ${MARKLETTO_INIT_MEMORY:-128m}
 
   app:
     image: ${MARKLETTO_REGISTRY:-ghcr.io}/${MARKLETTO_IMAGE_OWNER:-fatykhov-artem}/markletto:${MARKLETTO_VERSION:-0.0.1}
@@ -61,25 +155,15 @@ services:
         condition: service_completed_successfully
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
-      MARKLETTO_DATABASE_URL_FILE: /config/database_url
-      MARKLETTO_LOCAL_HTTP_MODE: "true"
-      MARKLETTO_PUBLIC_ORIGIN: "http://localhost:${MARKLETTO_HTTP_PORT:-8000}"
-      MARKLETTO_MEDIA_DIR: /data/media
-      MARKLETTO_LISTEN_PORT: "8000"
-      AI_ENABLED: "${AI_ENABLED:-true}"
-      DEFAULT_THEME: "${DEFAULT_THEME:-dark}"
-      THEME_SWITCHER_ENABLED: "${THEME_SWITCHER_ENABLED:-true}"
-      TITLE_MAX_LENGTH: "${TITLE_MAX_LENGTH:-100}"
-      AUTHOR_NAME_MAX_LENGTH: "${AUTHOR_NAME_MAX_LENGTH:-50}"
-      MAX_JSON_BODY_BYTES: "${MAX_JSON_BODY_BYTES:-4194304}"
-      MAX_IMAGE_UPLOAD_BYTES: "${MAX_IMAGE_UPLOAD_BYTES:-5242880}"
-      MAX_MEDIA_STORAGE_BYTES: "${MAX_MEDIA_STORAGE_BYTES:-536870912}"
-      MEDIA_ORPHAN_MIN_AGE_HOURS: "${MEDIA_ORPHAN_MIN_AGE_HOURS:-24}"
+      <<: *app-environment
+      MARKLETTO_DATABASE_URL_FILE: /appconfig/app_database_url
     ports:
       - "127.0.0.1:${MARKLETTO_HTTP_PORT:-8000}:8000"
     volumes:
-      - config:/config:ro
+      - appconfig:/appconfig:ro
       - media:/data/media
     healthcheck:
       test: ["CMD", "python", "-m", "app.healthcheck"]
@@ -95,6 +179,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    networks: [markletto]
     deploy:
       resources:
         limits:
@@ -103,5 +188,10 @@ services:
 
 volumes:
   config:
+  appconfig:
+  migrateconfig:
   pgdata:
   media:
+
+networks:
+  markletto: {}

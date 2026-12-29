@@ -143,7 +143,40 @@ export function uploadErrorMessage(error) {
     if (error?.code === "unsupported-environment") return error.message;
     if (error?.status === 413) return "The image is too large.";
     if (error?.status === 415) return "The image is invalid or unsupported.";
+    if (error?.status === 429) return "Too many requests. Wait a moment and try again.";
+    if (error?.code === "session") {
+        return "Could not confirm your editing session. Reload the page and try again.";
+    }
     return DEFAULT_ERROR;
+}
+
+async function ensureAuthorSession(win) {
+    const fetchFn = typeof win.fetch === "function" ? win.fetch.bind(win) : globalThis.fetch;
+    if (typeof fetchFn !== "function") {
+        const error = new Error("session");
+        error.code = "session";
+        throw error;
+    }
+    let response;
+    try {
+        response = await fetchFn("/author", {
+            method: "POST",
+            mode: "same-origin",
+            redirect: "error",
+            credentials: "same-origin",
+            headers: {"X-Markletto-Intent": "author-write"},
+        });
+    } catch {
+        const error = new Error("session");
+        error.code = "session";
+        throw error;
+    }
+    if (response?.status !== 204) {
+        const error = new Error("session");
+        error.code = "session";
+        error.status = response?.status;
+        throw error;
+    }
 }
 
 function beginImageUpload({win, uploadUrl, file, onPercent}) {
@@ -180,7 +213,9 @@ function beginImageUpload({win, uploadUrl, file, onPercent}) {
             ));
             return;
         }
-        win.navigator.locks.request(authorLock, () => {
+        win.navigator.locks.request(authorLock, async () => {
+            if (cancelled) return null;
+            await ensureAuthorSession(win);
             if (cancelled) return null;
             return new Promise((resolveRequest, rejectRequest) => {
                 xhr = new win.XMLHttpRequest();

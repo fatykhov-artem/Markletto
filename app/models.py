@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    JSON, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Table,
+    JSON, Boolean, CheckConstraint, Column, DateTime, Double, ForeignKey, Index, Integer, LargeBinary, String, Table,
     Text, Uuid, UniqueConstraint, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -15,12 +15,32 @@ class Base(DeclarativeBase):
 
 
 class Author(Base):
+    """Authorship identity. Authentication is handled by BrowserSession rows."""
+
     __tablename__ = "authors"
     __table_args__ = (UniqueConstraint("token_hash", name="uq_authors_token_hash"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    # Legacy columns retained for schema compatibility. New authors receive a
+    # random unusable digest and an expired timestamp; browser cookies are
+    # authenticated exclusively against browser_sessions.
     token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BrowserSession(Base):
+    __tablename__ = "browser_sessions"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_browser_sessions_token_hash"),
+        Index("ix_browser_sessions_author", "author_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    author_id: Mapped[UUID] = mapped_column(ForeignKey("authors.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Article(Base):
@@ -56,12 +76,32 @@ class Article(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ArticlePermission(Base):
+    """Independent server-side permission for one browser session on one article."""
+
+    __tablename__ = "article_permissions"
+    __table_args__ = (Index("ix_article_permissions_session", "session_id"),)
+
+    article_id: Mapped[UUID] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), primary_key=True
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("browser_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class MediaImage(Base):
     __tablename__ = "media_images"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     author_id: Mapped[UUID] = mapped_column(ForeignKey("authors.id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    attached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    orphaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delete_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 article_images = Table(
@@ -70,4 +110,13 @@ article_images = Table(
     Column("article_id", Uuid(), ForeignKey("articles.id", ondelete="CASCADE"), primary_key=True),
     Column("image_id", Uuid(), ForeignKey("media_images.id"), primary_key=True),
     Index("ix_article_images_image_id", "image_id"),
+)
+
+
+rate_limit_buckets = Table(
+    "rate_limit_buckets",
+    metadata,
+    Column("bucket_key", Text(), primary_key=True),
+    Column("tokens", Double(), nullable=False),
+    Column("updated_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
 )

@@ -10,33 +10,82 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.authors import (
-    WriteAuthor, WriteSession, author_token, create_author, lookup_author,
-    require_owner, rotate_author_token, set_author_cookie,
+    WriteAuthor, WriteSession, authorize_article, author_token, current_identity,
+    deny_request, grant_permission, set_session_cookie, touch_permission,
 )
 from app.markdown import markdown_description, normalize_code_language, render_markdown
 from app.media import first_public_image, update_article_images
-from app.models import Article
+from app.models import Article, ArticlePermission
+from app.security_log import log_request_event
 
 PUBLISH_KEY_HEADER = "X-Markletto-Publish-Key"
 PUBLISH_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 PRIVATE = {"Cache-Control": "no-store"}
+PUBLIC_CACHE_CONTROL = "private, no-cache"
 
 
-def page_headers(nonce: str | None = None) -> dict[str, str]:
+def _csp(
+    *, nonce: str | None = None, allow_external_images: bool = True,
+    embeddable: bool = False, local_http_mode: bool = False,
+) -> str:
     style_src = "style-src 'self'" + (f" 'nonce-{nonce}'; style-src-attr 'unsafe-inline'" if nonce else "")
-    return {
+    img_src = "'self'" + (" https:" if allow_external_images else "")
+    if embeddable:
+        frame_ancestors = "frame-ancestors https:"
+        if local_http_mode:
+            frame_ancestors += " http://localhost:* http://127.0.0.1:*"
+    else:
+        frame_ancestors = "frame-ancestors 'none'"
+    return (
+        "default-src 'self'; script-src 'self'; " + style_src + "; object-src 'none'; "
+        f"img-src {img_src}; base-uri 'none'; form-action 'self'; {frame_ancestors}"
+    )
+
+
+def page_headers(
+    nonce: str | None = None,
+    *,
+    allow_external_images: bool = True,
+    allow_indexing: bool = True,
+    embeddable: bool = False,
+    local_http_mode: bool = False,
+) -> dict[str, str]:
+    headers = {
         **PRIVATE,
         "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": (
-            "default-src 'self'; script-src 'self'; " + style_src + "; object-src 'none'; "
-            "img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "X-Robots-Tag": "noindex, nofollow",
+        "Content-Security-Policy": _csp(
+            nonce=nonce, allow_external_images=allow_external_images,
+            embeddable=embeddable, local_http_mode=local_http_mode,
         ),
     }
+    return headers
+
+
+def public_article_headers(
+    *,
+    allow_external_images: bool = True,
+    allow_indexing: bool = True,
+    embeddable: bool = True,
+    local_http_mode: bool = False,
+) -> dict[str, str]:
+    headers = {
+        "Cache-Control": PUBLIC_CACHE_CONTROL,
+        "Vary": "Cookie",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": _csp(
+            allow_external_images=allow_external_images,
+            embeddable=embeddable, local_http_mode=local_http_mode,
+        ),
+    }
+    if not allow_indexing:
+        headers["X-Robots-Tag"] = "noindex, nofollow"
+    return headers
 
 
 PAGE_HEADERS = page_headers()
@@ -116,49 +165,6 @@ def validate_article_limits(request: Request, data: DraftInput | DraftChanges) -
             raise HTTPException(422, "Invalid draft request", headers=PRIVATE)
 
 
-def owned_article(
-    session: Session, article_id: UUID, author_id: UUID | None, *, lock: bool = False
-) -> Article:
-    article = None
-    if author_id is not None:
-        query = select(Article).where(Article.id == article_id, Article.author_id == author_id)
-        article = session.scalar(query.with_for_update() if lock else query)
-    if article is None:
-        raise HTTPException(404, "Resource not found", headers=PRIVATE)
-    try:
-        require_owner(author_id, article.author_id)
-    except HTTPException as error:
-        raise HTTPException(404, error.detail, headers=PRIVATE) from None
-    return article
-
-
-@router.get("/drafts/{article_id}", response_class=HTMLResponse)
-def open_draft(request: Request, article_id: UUID):
-    """Keep previously saved private drafts accessible by their existing URL."""
-    token = author_token(request)
-    if token is None:
-        raise HTTPException(404, "Resource not found", headers=PRIVATE)
-    with Session(request.app.state.engine) as session:
-        article = owned_article(session, article_id, lookup_author(session, token))
-        if article.status == "published":
-            return RedirectResponse(
-                request.url_for("public_article", public_id=article.public_id).path,
-                status_code=303,
-                headers=PRIVATE,
-            )
-        nonce = secrets.token_urlsafe(16)
-        return request.app.state.templates.TemplateResponse(
-            request, "index.html",
-            {
-                "draft": article,
-                "editor_code_settings": article.code_settings or [],
-                "csp_nonce": nonce,
-                "publish_path": request.url_for("publish_saved_draft", article_id=article.id).path,
-            },
-            headers=page_headers(nonce),
-        )
-
-
 def article_etag(article: Article) -> str:
     return f'"{article.version}"'
 
@@ -209,59 +215,105 @@ def public_path(request: Request, public_id: UUID) -> str:
     return request.url_for("public_article", public_id=public_id).path
 
 
-def replay_first_publish(
-    request: Request, session: Session, article: Article, data: DraftInput, author_id: UUID | None
-) -> Response:
-    if author_id is not None and author_id != article.author_id:
-        raise HTTPException(404, "Resource not found", headers=PRIVATE)
-    token = None
-    if author_id is None and article.publish_author_created:
-        # The original response never reached a newly created author. The
-        # high-entropy idempotency key is the capability to recover the cookie.
-        token = rotate_author_token(session, article.author_id)
-        session.commit()
-    location = public_path(request, article.public_id)
-    headers = {**PRIVATE, "Location": location, "ETag": article_etag(article)}
-    same_content = (
+def same_publish_content(article: Article, data: DraftInput) -> bool:
+    return (
         article.title == data.title
         and article.author_name == data.author_name
         and article.markdown == data.markdown
         and article.code_settings == data.model_dump()["code_settings"]
     )
-    if same_content:
+
+
+@router.get("/drafts/{article_id}", response_class=HTMLResponse)
+def open_draft(request: Request, article_id: UUID):
+    """Keep previously saved private drafts accessible only with a live permission."""
+    with Session(request.app.state.engine) as session:
+        identity = current_identity(request, session)
+        article = authorize_article(session, article_id, identity, touch=True)
+        if article is None:
+            deny_request(request, 404, "Resource not found", "no_article_permission", headers=PRIVATE)
+        session.commit()
+        token = author_token(request)
+        if article.status == "published":
+            response = RedirectResponse(
+                public_path(request, article.public_id),
+                status_code=303,
+                headers=PRIVATE,
+            )
+            if token is not None:
+                set_session_cookie(response, token)
+            log_request_event(request, "permission.refreshed", status=303, reason="draft_open")
+            return response
+        nonce = secrets.token_urlsafe(16)
+        response = request.app.state.templates.TemplateResponse(
+            request, "index.html",
+            {
+                "draft": article,
+                "editor_code_settings": article.code_settings or [],
+                "csp_nonce": nonce,
+                "publish_path": request.url_for("publish_saved_draft", article_id=article.id).path,
+            },
+            headers=page_headers(
+                nonce,
+                allow_external_images=request.app.state.security_settings.allow_external_images,
+                allow_indexing=request.app.state.security_settings.allow_indexing,
+                embeddable=False,
+                local_http_mode=request.app.state.local_http_mode,
+            ),
+        )
+        if token is not None:
+            set_session_cookie(response, token)
+        log_request_event(request, "permission.refreshed", status=200, reason="draft_open")
+        return response
+
+
+def replay_first_publish(
+    request: Request, session: Session, article: Article, data: DraftInput, identity
+) -> Response:
+    authorized = identity is not None and authorize_article(
+        session, article.id, identity, touch=True
+    ) is not None
+    if identity is None:
+        log_request_event(request, "access.denied", status=403, reason="publish_replay_without_session")
+    elif not authorized:
+        log_request_event(request, "access.denied", status=403, reason="publish_replay_without_permission")
+    location = public_path(request, article.public_id)
+    headers = {**PRIVATE, "Location": location, "ETag": article_etag(article)}
+    if same_publish_content(article, data):
         response = Response(status_code=200, headers=headers)
     else:
         response = JSONResponse(
             {"detail": "Article already published"}, status_code=409, headers=headers
         )
-    if token is not None:
-        set_author_cookie(response, token)
+    if authorized:
+        session.commit()
+        token = author_token(request)
+        if token is not None:
+            set_session_cookie(response, token)
     return response
 
 
 @router.post("/articles", status_code=201)
 def publish_new_article(
-    request: Request, data: DraftInput, session: WriteSession, author_id: WriteAuthor
+    request: Request, data: DraftInput, session: WriteSession, identity: WriteAuthor
 ):
     validate_article_limits(request, data)
     key_hash = request_publish_key(request)
     if key_hash is not None:
         existing = session.scalar(select(Article).where(Article.publish_key_hash == key_hash))
         if existing is not None:
-            return replay_first_publish(request, session, existing, data, author_id)
-    existing_author_id = author_id
-    author_created = author_id is None
-    token = None
-    if author_created:
-        author_id, token = create_author(session)
+            return replay_first_publish(request, session, existing, data, identity)
+    if identity is None:
+        deny_request(request, 403, "Write session required", "session_required")
     article = Article(
-        author_id=author_id, **data.model_dump(),
-        publish_key_hash=key_hash, publish_author_created=author_created,
+        author_id=identity.author_id, **data.model_dump(),
+        publish_key_hash=key_hash, publish_author_created=False,
     )
     mark_published(article)
     try:
         session.add(article)
         session.flush()
+        grant_permission(session, article.id, identity)
         update_article_images(request, session, article)
         location = public_path(request, article.public_id)
         session.commit()
@@ -272,22 +324,29 @@ def publish_new_article(
         existing = session.scalar(select(Article).where(Article.publish_key_hash == key_hash))
         if existing is None:
             raise
-        return replay_first_publish(request, session, existing, data, existing_author_id)
+        return replay_first_publish(request, session, existing, data, identity)
+    request.app.state.public_cache.clear()
+    log_request_event(request, "permission.granted", status=201, reason="first_publish")
     response = Response(
         status_code=201,
         headers={**PRIVATE, "Location": location, "ETag": article_etag(article)},
     )
+    token = author_token(request)
     if token is not None:
-        set_author_cookie(response, token)
+        set_session_cookie(response, token)
     return response
 
 
 @router.post("/drafts/{article_id}/publish", status_code=201)
 def publish_saved_draft(
-    request: Request, article_id: UUID, data: DraftChanges, session: WriteSession, author_id: WriteAuthor
+    request: Request, article_id: UUID, data: DraftChanges, session: WriteSession, identity: WriteAuthor
 ):
     validate_article_limits(request, data)
-    article = owned_article(session, article_id, author_id, lock=True)
+    if identity is None:
+        deny_request(request, 404, "Resource not found", "no_article_permission", headers=PRIVATE)
+    article = authorize_article(session, article_id, identity, lock=True)
+    if article is None:
+        deny_request(request, 404, "Resource not found", "no_article_permission", headers=PRIVATE)
     changes = data.model_dump(exclude_unset=True)
     if article.status != "draft":
         if any(getattr(article, field) != value for field, value in changes.items()):
@@ -299,7 +358,7 @@ def publish_saved_draft(
                     "Location": public_path(request, article.public_id),
                 },
             )
-        return Response(
+        response = Response(
             status_code=200,
             headers={
                 **PRIVATE,
@@ -307,22 +366,31 @@ def publish_saved_draft(
                 "ETag": article_etag(article),
             },
         )
-    apply_content(article, changes)
-    mark_published(article)
-    article.version += 1
-    update_article_images(request, session, article)
-    location = public_path(request, article.public_id)
+    else:
+        apply_content(article, changes)
+        mark_published(article)
+        article.version += 1
+        update_article_images(request, session, article)
+        location = public_path(request, article.public_id)
+        response = Response(
+            status_code=201,
+            headers={**PRIVATE, "Location": location, "ETag": article_etag(article)},
+        )
+    if not touch_permission(session, article.id, identity):
+        raise HTTPException(404, "Resource not found", headers=PRIVATE)
     session.commit()
-    return Response(
-        status_code=201,
-        headers={**PRIVATE, "Location": location, "ETag": article_etag(article)},
-    )
+    request.app.state.public_cache.clear()
+    log_request_event(request, "permission.refreshed", status=response.status_code, reason="publish_saved_draft")
+    token = author_token(request)
+    if token is not None:
+        set_session_cookie(response, token)
+    return response
 
 
-def find_public_article(session: Session, public_id: UUID, *, author_id: UUID | None = None):
+def find_public_article(session: Session, public_id: UUID, *, lock: bool = False):
     query = select(Article).where(Article.public_id == public_id, Article.status == "published")
-    if author_id is not None:
-        query = query.where(Article.author_id == author_id).with_for_update()
+    if lock:
+        query = query.with_for_update()
     article = session.scalar(query)
     if article is None:
         raise HTTPException(404, "Resource not found", headers=PRIVATE)
@@ -330,11 +398,15 @@ def find_public_article(session: Session, public_id: UUID, *, author_id: UUID | 
 
 
 @router.put("/articles/{public_id}", status_code=204)
-def republish_article(request: Request, public_id: UUID, data: DraftChanges, session: WriteSession, author_id: WriteAuthor):
+def republish_article(
+    request: Request, public_id: UUID, data: DraftChanges, session: WriteSession, identity: WriteAuthor
+):
     validate_article_limits(request, data)
-    if author_id is None:
-        raise HTTPException(404, "Resource not found", headers=PRIVATE)
-    article = find_public_article(session, public_id, author_id=author_id)
+    if identity is None:
+        deny_request(request, 404, "Resource not found", "no_article_permission", headers=PRIVATE)
+    article = find_public_article(session, public_id, lock=True)
+    if authorize_article(session, article.id, identity) is None:
+        deny_request(request, 404, "Resource not found", "no_article_permission", headers=PRIVATE)
     require_article_version(request, article)
     changes = data.model_dump(exclude_unset=True)
     if changes:
@@ -343,18 +415,68 @@ def republish_article(request: Request, public_id: UUID, data: DraftChanges, ses
         article.version += 1
         if "markdown" in changes:
             update_article_images(request, session, article)
+        if not touch_permission(session, article.id, identity):
+            raise HTTPException(404, "Resource not found", headers=PRIVATE)
         session.commit()
-    return Response(status_code=204, headers={**PRIVATE, "ETag": article_etag(article)})
+        request.app.state.public_cache.clear()
+        log_request_event(request, "permission.refreshed", status=204, reason="save")
+    response = Response(status_code=204, headers={**PRIVATE, "ETag": article_etag(article)})
+    token = author_token(request)
+    if token is not None:
+        set_session_cookie(response, token)
+    return response
 
 
-@router.get("/{public_id:uuid}", response_class=HTMLResponse)
-def public_article(request: Request, public_id: UUID):
-    with Session(request.app.state.engine) as session:
-        article = find_public_article(session, public_id)
-        token = author_token(request)
-        is_owner = token is not None and lookup_author(session, token) == article.author_id
-        path = public_path(request, public_id)
-        public_url = request.app.state.public_origin + path
+def _public_theme(request: Request) -> str:
+    return "light" if request.query_params.get("theme") == "light" else "dark"
+
+
+def _public_etag(article: Article, theme: str, settings) -> str:
+    external = "ext1" if settings.allow_external_images else "ext0"
+    indexing = "idx1" if settings.allow_indexing else "idx0"
+    return f'"v{article.version}-{theme}-{external}-{indexing}"'
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    for item in header.split(","):
+        candidate = item.strip()
+        if candidate == "*":
+            return True
+        if candidate.startswith("W/"):
+            candidate = candidate[2:]
+        if candidate == etag:
+            return True
+    return False
+
+
+def _render_guest_response(
+    request: Request, session: Session, article: Article, *, theme: str,
+    allow_external_images: bool, allow_indexing: bool,
+) -> Response:
+    settings = request.app.state.security_settings
+    path = public_path(request, article.public_id)
+    public_url = request.app.state.public_origin + path
+    etag = _public_etag(article, theme, settings)
+    headers = {
+        **public_article_headers(
+            allow_external_images=allow_external_images,
+            allow_indexing=allow_indexing,
+            embeddable=True,
+            local_http_mode=request.app.state.local_http_mode,
+        ),
+        "ETag": etag,
+    }
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+
+    key = (
+        str(article.public_id), article.version, theme,
+        bool(allow_external_images), bool(allow_indexing), path,
+    )
+
+    def render() -> str:
         context = {
             "public_url": public_url,
             "article_meta": {
@@ -362,28 +484,83 @@ def public_article(request: Request, public_id: UUID):
                 "description": markdown_description(article.markdown),
                 "image": first_public_image(request, session, article.markdown),
             },
+            "article": article,
+            "article_html": render_markdown(
+                article.markdown, highlight_code=True,
+                code_settings=article.code_settings or [],
+                allow_external_images=allow_external_images,
+            ),
         }
-        if is_owner:
+        template_response = request.app.state.templates.TemplateResponse(
+            request, "article.html", context
+        )
+        return template_response.body.decode("utf-8")
+
+    html = request.app.state.public_cache.get_or_render(key, render)
+    return HTMLResponse(html, headers=headers)
+
+
+@router.get("/{public_id:uuid}", response_class=HTMLResponse)
+def public_article(request: Request, public_id: UUID):
+    with Session(request.app.state.engine) as session:
+        article = find_public_article(session, public_id)
+        embed = request.query_params.get("embed") == "1" or request.headers.get(
+            "sec-fetch-dest", ""
+        ).lower() == "iframe"
+        identity = current_identity(request, session)
+        owner_article = None
+        if not embed and identity is not None:
+            owner_article = authorize_article(session, article.id, identity, touch=True)
+        if owner_article is not None:
+            session.commit()
+            path = public_path(request, public_id)
+            public_url = request.app.state.public_origin + path
             nonce = secrets.token_urlsafe(16)
-            return request.app.state.templates.TemplateResponse(
+            response = request.app.state.templates.TemplateResponse(
                 request, "index.html",
                 {
-                    **context, "draft": article, "article_path": path,
-                    "editor_code_settings": article.code_settings or [],
+                    "public_url": public_url,
+                    "article_meta": {
+                        "title": owner_article.title.strip() or "Untitled article",
+                        "description": markdown_description(owner_article.markdown),
+                        "image": first_public_image(request, session, owner_article.markdown),
+                    },
+                    "draft": owner_article, "article_path": path,
+                    "editor_code_settings": owner_article.code_settings or [],
                     "csp_nonce": nonce,
                 },
-                headers=page_headers(nonce),
-            )
-        headers = {**PAGE_HEADERS, "Referrer-Policy": "no-referrer"}
-        return request.app.state.templates.TemplateResponse(
-            request, "article.html",
-            {
-                **context, "article": article,
-                "article_html": render_markdown(
-                    article.markdown, highlight_code=True, code_settings=article.code_settings or []
+                headers=page_headers(
+                    nonce,
+                    allow_external_images=request.app.state.security_settings.allow_external_images,
+                    allow_indexing=request.app.state.security_settings.allow_indexing,
+                    embeddable=False,
+                    local_http_mode=request.app.state.local_http_mode,
                 ),
-            },
-            headers=headers,
+            )
+            token = author_token(request)
+            if token is not None:
+                set_session_cookie(response, token)
+            log_request_event(request, "permission.refreshed", status=200, reason="editor_open")
+            return response
+        if identity is not None and not embed:
+            session.rollback()
+            log_request_event(request, "access.denied", status=404, reason="no_article_permission")
+        # Guest and embed views are always read-only and never include owner actions.
+        return _render_guest_response(
+            request, session, article, theme=_public_theme(request),
+            allow_external_images=request.app.state.security_settings.allow_external_images,
+            allow_indexing=request.app.state.security_settings.allow_indexing,
+        )
+
+
+@router.get("/embed/{public_id:uuid}", response_class=HTMLResponse, include_in_schema=False)
+def embed_public_article(request: Request, public_id: UUID):
+    with Session(request.app.state.engine) as session:
+        article = find_public_article(session, public_id)
+        return _render_guest_response(
+            request, session, article, theme=_public_theme(request),
+            allow_external_images=request.app.state.security_settings.allow_external_images,
+            allow_indexing=request.app.state.security_settings.allow_indexing,
         )
 
 
@@ -398,11 +575,14 @@ def legacy_public_article(request: Request, public_id: UUID):
 
 
 @router.post("/preview", response_class=HTMLResponse)
-def preview(data: PreviewInput):
+def preview(request: Request, data: PreviewInput):
+    allow_external = request.app.state.security_settings.allow_external_images
+    img_src = "'self' https:" if allow_external else "'self'"
     return HTMLResponse(
-        render_markdown(data.markdown),
+        render_markdown(data.markdown, allow_external_images=allow_external),
         headers={
             **PRIVATE, "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; img-src 'self' https:; sandbox",
+            "X-Robots-Tag": "noindex, nofollow",
+            "Content-Security-Policy": f"default-src 'none'; img-src {img_src}; sandbox; frame-ancestors 'none'",
         },
     )

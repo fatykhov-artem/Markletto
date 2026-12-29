@@ -52,13 +52,25 @@ only on `127.0.0.1`.
 
 ## What happens on first start
 
-1. The one-shot `init` service creates a persistent `config` volume and writes
-   a randomly generated PostgreSQL password and the matching database DSN with
-   file mode `0600`. Secrets are never baked into the image or a public default.
-2. PostgreSQL initializes its persistent `pgdata` volume using that password.
-3. The application runs `alembic upgrade head` and starts Uvicorn on HTTP.
-4. The healthcheck calls `/health`, which verifies PostgreSQL connectivity.
-5. Uploaded images are stored in the persistent `media` volume at `/data/media`.
+1. The one-shot `init` service creates persistent admin/runtime/migration
+   config volumes and generates separate random passwords/DSNs for the
+   bootstrap admin, migration role and runtime role with file mode `0600`.
+   Secrets are never baked into the image or a public default.
+2. PostgreSQL initializes its persistent `pgdata` volume using the admin
+   password. It has no published port.
+3. The one-shot `db-setup` job creates/updates non-superuser migration and
+   runtime roles, transfers schema/object ownership to the migration role,
+   revokes PUBLIC access and grants the runtime role only DML/sequence rights
+   (including future migration-created objects).
+4. The one-shot `migrate` job runs `alembic upgrade head` with the migration
+   role. The app entrypoint verifies the schema head, then starts Uvicorn on
+   HTTP with the runtime role; the app container mounts only the runtime DSN
+   file, not admin secrets.
+5. The healthcheck calls `/health` over a loopback destination, verifying
+   PostgreSQL connectivity.
+6. Uploaded images are stored in the persistent `media` volume at `/data/media`;
+   unused uploads follow the 5-hour threshold and automatic hourly cleanup
+   (see [Operations](operations.md)).
 
 The stack exposes only `http://localhost:8000` on the host. PostgreSQL has no
 published port, and the local HTTP mode is explicitly enabled only for
@@ -95,7 +107,9 @@ docker compose down
 ```
 
 The Compose project name is `markletto`, so the default volumes are
-`markletto_config`, `markletto_pgdata`, and `markletto_media`.
+`markletto_config` (admin secrets), `markletto_appconfig` (runtime DSN),
+`markletto_migrateconfig` (migration DSN), `markletto_pgdata`, and
+`markletto_media`.
 
 ## Local HTTPS for testing from phones
 

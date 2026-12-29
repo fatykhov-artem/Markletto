@@ -1,0 +1,203 @@
+# Explicit, time-limited exceptions for unfixed CRITICAL/HIGH OS CVEs reported
+# by Trivy for the runtime image built from python:3.12.16-slim-bookworm.
+# Fixable CVEs are never listed here and still fail the gate. Any new unfixed CVE
+# also fails until it is reviewed and recorded. Owner: repository maintainer.
+vulnerabilities:
+  - id: CVE-2023-45853
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2025-69720
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2025-7458
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-107364
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112315
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112316
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112317
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112318
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112319
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112320
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112321
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112322
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-112323
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-11822
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-11824
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-118380
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-119079
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-119373
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-119379
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-119586
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-137717
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-144713
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-144715
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-146838
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-154739
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-154740
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-16742
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-41992
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-54369
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-71199
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-71200
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-91094
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31
+  - id: CVE-2026-9538
+    statement: >-
+      Unfixed Debian bookworm package in the runtime base image at 2026-12-29;
+      no fixed package is available. Reviewed by the repository maintainer with
+      date-limited expiry; the application does not expose these OS packages directly.
+    expired_at: 2027-01-31

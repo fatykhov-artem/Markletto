@@ -6,7 +6,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from sqlalchemy import text
 
-from test_author_requests import WRITE_HEADERS
+from test_author_requests import WRITE_HEADERS, establish_session
 from test_drafts_postgres import apps, browser
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -25,6 +25,7 @@ async def test_code_block_content_language_and_collapse_are_persisted_separately
     }
     app = apps()
     async with LifespanManager(app) as manager, browser(manager) as owner, browser(manager) as reader:
+        await establish_session(owner)
         created = await owner.post("/articles", json=data, headers=WRITE_HEADERS)
         assert created.status_code == 201
         public = created.headers["location"]
@@ -92,6 +93,7 @@ async def test_code_settings_participate_in_first_publish_replay(apps, default_e
     }
     headers = {**WRITE_HEADERS, "X-Markletto-Publish-Key": key}
     async with LifespanManager(apps()) as manager, browser(manager) as owner:
+        await establish_session(owner)
         created = await owner.post("/articles", json=data, headers=headers)
         assert created.status_code == 201
         replay = await owner.post("/articles", json=data, headers=headers)
@@ -119,6 +121,7 @@ async def test_mixed_indented_and_fenced_blocks_keep_their_own_collapse_settings
         ],
     }
     async with LifespanManager(apps()) as manager, browser(manager) as owner, browser(manager) as reader:
+        await establish_session(owner)
         created = await owner.post("/articles", json=data, headers=WRITE_HEADERS)
         assert created.status_code == 201
         public = created.headers["location"]
@@ -156,6 +159,7 @@ async def test_legacy_articles_without_code_settings_still_render_and_edit(apps,
     lines = "".join(f"value = {i}\n" for i in range(7))
     markdown = f"```python\n{lines}```"
     async with LifespanManager(app) as manager, browser(manager) as owner, browser(manager) as reader:
+        await establish_session(owner)
         created = await owner.post(
             "/articles",
             json={"title": "Legacy", "author_name": "Author", "markdown": markdown},

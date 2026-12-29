@@ -15,3 +15,10 @@ previous image versions or digests, never `latest`, and remember:
   lost when restoring a backup.
 - Never use `docker compose down -v` during rollback unless you intentionally
   remove all persistent data.
+
+- The security migration deliberately invalidates legacy author cookie
+  digests and disables first-publication recovery; `alembic downgrade` does
+  not restore them. A pre-upgrade backup still contains the old insecure
+  behavior and old tokens, so an old version restored from that backup must
+  not be exposed publicly to untrusted writers (use loopback/read-only mode or
+  upgrade again). See [Upgrade and rollback](upgrade.md#rollback).

@@ -30,14 +30,16 @@ async def client(monkeypatch, anyio_backend, default_editor_settings):
 def test_dockerfile_builds_frontend_and_worker_in_separate_stage():
     root = Path(__file__).resolve().parents[1]
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
-    assert "node:22.12.0-bookworm-slim AS frontend" in dockerfile
+    assert "node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS frontend" in dockerfile
     assert "RUN npm ci" in dockerfile
     assert "npm run build:editor" in dockerfile and "npm run build:css" in dockerfile
     assert "COPY --from=frontend /app/app/static/editor ./app/static/editor" in dockerfile
     assert "COPY --from=frontend /app/app/editor_runtime ./app/editor_runtime" in dockerfile
     assert "COPY --from=frontend /app/app/static/css/tailwind.css ./app/static/css/tailwind.css" in dockerfile
     runtime = dockerfile.split("AS runtime", 1)[1]
-    assert "node" not in runtime.lower().replace("python:3.12.16-slim-bookworm", "")
+    assert "node" not in runtime.lower().replace(
+        "python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2", ""
+    )
     assert "USER 10001:10001" in runtime
     assert "HEALTHCHECK" in runtime and "app.healthcheck" in runtime
     assert "COPY LICENSE VERSION alembic.ini ./" in runtime
@@ -447,7 +449,8 @@ def test_editor_settings_have_documented_defaults(monkeypatch):
     assert (settings.ai_enabled, settings.default_theme, settings.theme_switcher_enabled) == (True, "dark", True)
     assert (settings.title_max_length, settings.author_name_max_length) == (100, 50)
     assert (settings.max_json_body_bytes, settings.max_image_upload_bytes) == (4 * 1024 * 1024, 5 * 1024 * 1024)
-    assert (settings.max_media_storage_bytes, settings.media_orphan_min_age_hours) == (512 * 1024 * 1024, 24)
+    assert (settings.max_media_storage_bytes, settings.media_orphan_min_age_hours) == (512 * 1024 * 1024, 5)
+    assert (settings.allow_external_images, settings.allow_indexing, settings.api_docs_enabled) == (True, True, False)
 
 
 @pytest.mark.anyio

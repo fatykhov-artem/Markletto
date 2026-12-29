@@ -14,6 +14,11 @@ def anyio_backend():
 
 @pytest.fixture
 def default_editor_settings(monkeypatch):
+    for key in ("MARKLETTO_MEDIA_ORPHAN_MIN_AGE_HOURS", "MARKLETTO_ALLOW_EXTERNAL_IMAGES",
+                "MARKLETTO_ALLOW_INDEXING", "MARKLETTO_API_DOCS_ENABLED",
+                "MARKLETTO_RATE_LIMIT_WRITE_PER_MINUTE", "MARKLETTO_RATE_LIMIT_UPLOAD_PER_MINUTE",
+                "MARKLETTO_RATE_LIMIT_PREVIEW_PER_MINUTE"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AI_ENABLED", "true")
     monkeypatch.setenv("DEFAULT_THEME", "dark")
     monkeypatch.setenv("THEME_SWITCHER_ENABLED", "true")
@@ -22,7 +27,7 @@ def default_editor_settings(monkeypatch):
     monkeypatch.setenv("MAX_JSON_BODY_BYTES", str(4 * 1024 * 1024))
     monkeypatch.setenv("MAX_IMAGE_UPLOAD_BYTES", str(5 * 1024 * 1024))
     monkeypatch.setenv("MAX_MEDIA_STORAGE_BYTES", str(512 * 1024 * 1024))
-    monkeypatch.setenv("MEDIA_ORPHAN_MIN_AGE_HOURS", "24")
+    monkeypatch.setenv("MEDIA_ORPHAN_MIN_AGE_HOURS", "5")
 
 
 @pytest.fixture
@@ -49,5 +54,16 @@ def test_database(monkeypatch):
 
 @pytest.fixture
 def migrated_database(test_database):
+    from sqlalchemy import create_engine, text
+
     command.upgrade(Config("alembic.ini"), "head")
+    engine = create_engine(os.environ["MARKLETTO_TEST_DATABASE_URL"])
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "TRUNCATE TABLE article_images, article_permissions, media_images, "
+                "articles, browser_sessions, authors, rate_limit_buckets CASCADE"
+            ))
+    finally:
+        engine.dispose()
     return test_database

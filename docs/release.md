@@ -45,12 +45,28 @@ via `workflow_dispatch` with an existing tag. It uses minimal job permissions
 (`contents`, `packages`, and no repository secrets beyond the automatic
 `GITHUB_TOKEN`).
 
+0. **Mandatory security gates (`security` job):** audit locked Python
+   dependencies for linux amd64 and arm64 with `uv audit --frozen` (the only
+   exception is `CVE-2026-137940` in Pillow, recorded as unfixed with owner,
+   rationale and review-by date in `docs/security-exceptions.md`; an automatic
+   `--ignore-until-fixed` stops ignoring once a fix exists), audit locked Node
+   dependencies including build packages with `npm audit --include=dev
+   --audit-level=high`, and scan tracked files/history with Gitleaks using
+   `.gitleaks.toml` (explicit allowlist for public model integrity digests
+   only). A failed gate blocks build/publish: `build` and `compose-artifact`
+   depend on `security`.
 1. **Verify:** validate the tag equals `VERSION` and the changelog section
-   exists; run backend tests with a PostgreSQL service, frontend tests/build,
-   and Compose configuration validation.
+   exists; run backend tests with a PostgreSQL service (pinned image digest),
+   frontend tests/build, and Compose configuration validation.
 2. **Build and check:** build the image, start the local Compose stack from
-   that image, wait for `/health`, and run `scripts/smoke_local.sh` over
-   `http://localhost` (author cookie, image upload, publish, edit, metadata).
+   that image (init/db-setup/migrate/app), wait for `/health`, run
+   `scripts/smoke_local.sh` over `http://localhost`, build the arm64 image with
+   QEMU, and scan both amd64/arm64 release images with pinned Trivy
+   (`aquasecurity/trivy-action` pinned by SHA) using `.trivy.yaml` +
+   `.trivyignore.yaml`. Fixable CRITICAL/HIGH CVEs fail the gate; unfixed ones
+   require explicit time-limited exceptions (current base OS list reviewed by
+   the repository maintainer, expiry 2027-01-31). Only after those checks may
+   the workflow log in to GHCR and publish.
 3. **Publish image:** build and push `linux/amd64,linux/arm64` with BuildKit
    SBOM (`sbom: true`) and provenance (`provenance: mode=max`) attestations,
    OCI labels, and exact version tag (plus `latest` only for stable versions).
@@ -67,9 +83,15 @@ via `workflow_dispatch` with an existing tag. It uses minimal job permissions
    release (`--prerelease` for versions containing `-`).
 
 A normal branch push runs `.github/workflows/ci.yml` only: version check,
-backend/PostgreSQL tests, frontend tests/build, Compose validation, Docker
-image build, local smoke test, stop/start persistence check, and cleanup. CI
-never publishes an image or release.
+mandatory dependency/secret audits (`security` job), backend/PostgreSQL tests,
+frontend tests/build, Compose validation, Docker image build, Trivy image
+scan, local smoke test, stop/start persistence check, and cleanup. All GitHub
+Actions are pinned to verified commit SHAs and base images to multi-arch
+digests. CI never publishes an image or release. Exceptions for unfixed CVEs
+are documented with owner, justification and expiry in
+`docs/security-exceptions.md`; do not add silent ignores or mark a failed gate
+as success. Real publication remains a manual action requiring explicit
+approval.
 
 ## Publishing a release (requires explicit approval)
 

@@ -1,15 +1,82 @@
-// Local-only conversation history. Saved articles and drafts keep bounded
-// history in localStorage; unsaved editors use a tab-local in-memory scope.
+// Local-only conversation history. Bounded history lives only in this tab's
+// sessionStorage, namespaced with a per-tab token kept in window.name so a new
+// tab opened through window.opener does not inherit the conversation. Unsaved
+// editors use a tab-local in-memory scope. Legacy localStorage history keys
+// are removed once on startup without touching other browser data.
 export const HISTORY_PREFIX = "markletto.ai.history.v1:";
 export const HISTORY_LIMIT = 40;
+export const TAB_NAME_PREFIX = "markletto-tab:";
+export const TAB_STORAGE_PREFIX = "markletto.tab.";
 
 let idCounter = 0;
 
 function createId() {
     const random = globalThis.crypto?.randomUUID?.();
     if (random) return random;
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
     idCounter += 1;
-    return `${Date.now().toString(36)}-${idCounter.toString(36)}-${Math.random().toString(36).slice(2)}`;
+    return `${Date.now().toString(36)}-${idCounter.toString(36)}-${[...bytes].map(b => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function tabToken(win) {
+    const existing = typeof win?.name === "string" ? win.name : "";
+    if (existing.startsWith(TAB_NAME_PREFIX) && existing.length > TAB_NAME_PREFIX.length) {
+        return existing.slice(TAB_NAME_PREFIX.length);
+    }
+    const token = createId();
+    try { win.name = TAB_NAME_PREFIX + token; } catch { /* window.name may be restricted. */ }
+    return token;
+}
+
+export function tabSessionStorage(win, token = tabToken(win)) {
+    let raw;
+    try { raw = win?.sessionStorage; } catch { return null; }
+    if (!raw) return null;
+    return {
+        getItem(key) {
+            const value = raw.getItem(key);
+            if (typeof value !== "string") return value;
+            try {
+                const parsed = JSON.parse(value);
+                if (parsed && typeof parsed === "object" && typeof parsed.tab === "string" && parsed.tab !== token) {
+                    return null;
+                }
+            } catch { /* Non-JSON values are handled by the caller. */ }
+            return value;
+        },
+        setItem(key, value) {
+            let stored = String(value);
+            try {
+                const parsed = JSON.parse(stored);
+                if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                    stored = JSON.stringify({...parsed, tab: token});
+                }
+            } catch { /* Store raw value when it is not JSON. */ }
+            raw.setItem(key, stored);
+        },
+        removeItem(key) { raw.removeItem(key); },
+    };
+}
+
+export function purgeLegacyHistory(storage) {
+    if (!storage?.removeItem) return 0;
+    let removed = 0;
+    try {
+        const keys = [];
+        for (let index = 0; index < (storage.length || 0); index += 1) {
+            const key = storage.key?.(index);
+            if (typeof key === "string" && key.startsWith(HISTORY_PREFIX)) keys.push(key);
+        }
+        for (const key of keys) {
+            try {
+                storage.removeItem(key);
+                removed += 1;
+            } catch { /* Keep clearing other known keys. */ }
+        }
+    } catch { /* Storage access can be blocked. */ }
+    return removed;
 }
 
 export function historyScope(form) {

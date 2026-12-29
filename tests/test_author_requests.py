@@ -12,6 +12,12 @@ COOKIE = "__Host-markletto-author"
 pytestmark = pytest.mark.anyio
 
 
+async def establish_session(client, headers=WRITE_HEADERS):
+    response = await client.post("/author", headers=headers)
+    assert response.status_code == 204
+    return response
+
+
 @pytest.fixture
 async def client(monkeypatch, anyio_backend):
     from app.main import create_app

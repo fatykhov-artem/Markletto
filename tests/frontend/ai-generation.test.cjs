@@ -358,6 +358,36 @@ function createFrameClock() {
     };
 }
 
+const tabNames = new WeakMap();
+let tabCounter = 0;
+function tabNameFor(storage) {
+    if (!tabNames.has(storage)) tabNames.set(storage, `markletto-tab:test-${++tabCounter}`);
+    return tabNames.get(storage);
+}
+function legacyLocalStorageView(backing) {
+    const keys = () => {
+        const result = [];
+        for (let index = 0; index < (backing.length || 0); index++) {
+            const key = backing.key?.(index);
+            if (typeof key === "string" && !key.startsWith("markletto.ai.history.")) result.push(key);
+        }
+        return result;
+    };
+    return {
+        get length() { return keys().length; },
+        key(index) { return keys()[index] ?? null; },
+        getItem(key) {
+            return key.startsWith("markletto.ai.history.") ? null : backing.getItem(key);
+        },
+        setItem(key, value) {
+            if (!key.startsWith("markletto.ai.history.")) backing.setItem(key, value);
+        },
+        removeItem(key) {
+            if (!key.startsWith("markletto.ai.history.")) backing.removeItem(key);
+        },
+    };
+}
+
 async function createFixture({
     source, from, to, storage, sheet = false, ready = true, scope = "new",
     cache = null, estimate = {quota: 4e9, usage: 0.8e9}, deleteFails = false,
@@ -391,8 +421,11 @@ async function createFixture({
 
     let estimateValue = estimate;
     const clock = createFrameClock();
+    const backingStorage = storage || memoryStorage();
     const win = {
-        localStorage: storage || memoryStorage(),
+        name: tabNameFor(backingStorage),
+        localStorage: legacyLocalStorageView(backingStorage),
+        sessionStorage: backingStorage,
         navigator: {storage: {estimate: async () => estimateValue}},
         matchMedia: query => ({
             matches: String(query).includes("prefers-reduced-motion") ? reducedMotion : sheet,

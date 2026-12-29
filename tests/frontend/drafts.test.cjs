@@ -41,7 +41,12 @@ function createTimers() {
     };
 }
 
-function openEditor({locks, fetch, articlePath = "", legacy = false, reader = false, version = "", codeSettings, editorReady = true, isSecureContext, locationProtocol = "https:"}) {
+function openEditor({locks, fetch, author, articlePath = "", legacy = false, reader = false, version = "", codeSettings, editorReady = true, isSecureContext, locationProtocol = "https:", crypto = {
+    getRandomValues(bytes) {
+        for (let index = 0; index < bytes.length; index++) bytes[index] = (index * 37 + 11) % 256;
+        return bytes;
+    },
+}}) {
     const formListeners = new Map();
     const windowListeners = new Map();
     const timers = createTimers();
@@ -95,6 +100,12 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
         "editor-status": {},
     };
     if (codeSettings !== undefined) elements["code-settings"] = {value: codeSettings};
+    const publicationFetch = fetch;
+    const sessionFetch = author || (async () => ({status: 204}));
+    const wrappedFetch = async (url, options) => {
+        if (url === "/author" && options?.method === "POST") return sessionFetch(url, options);
+        return publicationFetch(url, options);
+    };
     vm.runInNewContext(script, {
         document: {
             getElementById: (id) => elements[id],
@@ -111,15 +122,10 @@ function openEditor({locks, fetch, articlePath = "", legacy = false, reader = fa
             },
         },
         URL,
-        fetch,
+        fetch: wrappedFetch,
         setTimeout: timers.setTimeout,
         clearTimeout: timers.clearTimeout,
-        crypto: {
-            getRandomValues(bytes) {
-                for (let index = 0; index < bytes.length; index++) bytes[index] = (index * 37 + 11) % 256;
-                return bytes;
-            },
-        },
+        crypto,
         CustomEvent: class { constructor(type, init) { this.type = type; this.bubbles = !!init?.bubbles; } },
     });
     return {
@@ -719,4 +725,82 @@ test("first publications serialize across tabs and fail closed without Web Locks
     assert.equal(count, 2);
     assert.equal(unsupported.warning(), true);
     assert.match(unsupported.status(), /supports Web Locks/);
+});
+
+
+test("first publish confirms the browser session before the write and explains session failures", async () => {
+    const events = [];
+    const editor = openEditor({
+        locks: {request: (_name, run) => run()},
+        author: async (_url, options) => {
+            events.push(`author:${options.method}`);
+            assert.equal(options.headers["X-Markletto-Intent"], "author-write");
+            return {status: 204};
+        },
+        fetch: async (_url, options) => {
+            events.push(`publish:${options.method}`);
+            return createResponse(publicPath, 201, 1);
+        },
+    });
+    editor.change("title", "Session first");
+    await editor.publish();
+    assert.deepEqual(events, ["author:POST", "publish:POST"]);
+    assert.equal(editor.state(), "clean");
+
+    // Existing articles save directly with PUT and do not confirm a new session.
+    const saveEvents = [];
+    const existing = openEditor({
+        articlePath: publicPath,
+        author: async () => { saveEvents.push("author"); return {status: 204}; },
+        fetch: async (_url, options) => { saveEvents.push(options.method); return {status: 204}; },
+    });
+    existing.change("title", "Save");
+    await existing.publish();
+    assert.deepEqual(saveEvents, ["PUT"]);
+
+    const rateLimited = openEditor({
+        locks: {request: (_name, run) => run()},
+        author: async () => ({status: 429}),
+        fetch: async () => { throw new Error("must not publish without confirmed session"); },
+    });
+    rateLimited.change("markdown", "Keep this text");
+    await rateLimited.publish();
+    assert.equal(rateLimited.warning(), true);
+    assert.match(rateLimited.status(), /Too many requests/);
+    assert.equal(rateLimited.fields.markdown.value, "Keep this text");
+
+    const failedSession = openEditor({
+        locks: {request: (_name, run) => run()},
+        author: async () => ({status: 503}),
+        fetch: async () => { throw new Error("must not publish without confirmed session"); },
+    });
+    failedSession.change("markdown", "Still here");
+    await failedSession.publish();
+    assert.equal(failedSession.warning(), true);
+    assert.match(failedSession.status(), /Could not confirm this browser's editing session/);
+    assert.equal(failedSession.fields.markdown.value, "Still here");
+});
+
+test("publishing fails closed without a cryptographic random generator and on 429 saves", async () => {
+    let fetched = 0;
+    const noCrypto = openEditor({
+        locks: {request: (_name, run) => run()},
+        crypto: null,
+        fetch: async () => { fetched++; return createResponse(); },
+    });
+    noCrypto.change("title", "No randomness");
+    await noCrypto.publish();
+    assert.equal(fetched, 0);
+    assert.equal(noCrypto.warning(), true);
+    assert.match(noCrypto.status(), /secure random generator/);
+
+    const limited = openEditor({
+        articlePath: publicPath,
+        fetch: async () => jsonResponse(429, {"Retry-After": "30"}),
+    });
+    limited.change("title", "Keep edits");
+    await limited.publish();
+    assert.equal(limited.warning(), true);
+    assert.match(limited.status(), /Too many requests/);
+    assert.equal(limited.fields.title.value, "Keep edits");
 });

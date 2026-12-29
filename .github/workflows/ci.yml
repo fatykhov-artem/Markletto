@@ -14,22 +14,62 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  POSTGRES_IMAGE: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+
 jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Validate VERSION consistency
         run: python scripts/check_version.py
 
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: true
+      - name: Audit locked Python dependencies (linux amd64)
+        # CVE-2026-137940 in Pillow has no fixed release yet; review by 2027-03-31.
+        # --ignore-until-fixed stops ignoring automatically when a fix appears.
+        run: >-
+          uv audit --frozen --python-version 3.12
+          --python-platform x86_64-unknown-linux-gnu
+          --ignore-until-fixed CVE-2026-137940
+      - name: Audit locked Python dependencies (linux arm64)
+        run: >-
+          uv audit --frozen --python-version 3.12
+          --python-platform aarch64-unknown-linux-gnu
+          --ignore-until-fixed CVE-2026-137940
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.24.0"
+          cache: npm
+      - name: Audit locked Node dependencies including build packages
+        run: npm audit --package-lock-only --ignore-scripts --include=dev --audit-level=high
+      - name: Scan tracked files and history for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
   backend:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17.9-alpine
+        image: ${{ env.POSTGRES_IMAGE }}
         env:
           POSTGRES_DB: markletto_test
           POSTGRES_USER: markletto
@@ -44,11 +84,11 @@ jobs:
     env:
       MARKLETTO_TEST_DATABASE_URL: postgresql+psycopg://markletto:markletto_ci_test@127.0.0.1:5432/markletto_test
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.13"
           enable-cache: true
@@ -60,10 +100,10 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.12.0"
+          node-version: "22.24.0"
           cache: npm
       - name: Install locked Node dependencies
         run: npm ci --no-audit --no-fund
@@ -80,8 +120,9 @@ jobs:
 
   containers:
     runs-on: ubuntu-latest
+    needs: [security]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate Compose configurations
         env:
           MARKLETTO_IMAGE: ghcr.io/example/markletto:0.0.1
@@ -110,6 +151,16 @@ jobs:
             --build-arg APP_VERSION="$(tr -d '\r\n' < VERSION)" \
             --build-arg VCS_REF="$GITHUB_SHA" \
             -t markletto:ci .
+      - name: Scan built release image for CRITICAL/HIGH vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: markletto:ci
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "false"
+          trivy-config: .trivy.yaml
+          version: v0.77.0
       - name: Smoke test local installation from the image
         env:
           MARKLETTO_HTTP_PORT: "18000"
@@ -118,6 +169,10 @@ jobs:
           services:
             init:
               image: markletto:ci
+            db-setup:
+              image: markletto:ci
+            migrate:
+              image: markletto:ci
             app:
               image: markletto:ci
           YAML
@@ -125,10 +180,10 @@ jobs:
           "${compose[@]}" up -d --wait
           SMOKE_STATE_FILE="$RUNNER_TEMP/smoke.state" bash scripts/smoke_local.sh http://localhost:18000
           source "$RUNNER_TEMP/smoke.state"
-          password_before="$("${compose[@]}" exec -T app sha256sum /config/postgres_password)"
+          password_before="$("${compose[@]}" exec -T db sha256sum /config/postgres_password)"
           "${compose[@]}" down
           "${compose[@]}" up -d --wait
-          password_after="$("${compose[@]}" exec -T app sha256sum /config/postgres_password)"
+          password_after="$("${compose[@]}" exec -T db sha256sum /config/postgres_password)"
           test "$password_before" = "$password_after"
           curl -fsS "http://localhost:18000$PUBLIC_PATH" | grep -q "Edited over local HTTP"
       - name: Show container logs on failure

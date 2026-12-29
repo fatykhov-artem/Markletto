@@ -7,7 +7,7 @@ from asgi_lifespan import LifespanManager
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from test_author_requests import COOKIE, ORIGIN, WRITE_HEADERS
+from test_author_requests import COOKIE, ORIGIN, WRITE_HEADERS, establish_session
 from test_drafts_postgres import apps, browser
 
 pytestmark = [
@@ -50,6 +50,7 @@ def media_apps(apps, tmp_path, monkeypatch):
 async def test_image_preview_publish_and_revoke_after_article_edit(media_apps):
     create_app, root = media_apps
     async with LifespanManager(create_app()) as manager, browser(manager) as owner, browser(manager) as other:
+        await establish_session(owner)
         image = png()
         uploaded = await owner.post("/media/images", headers=upload_headers(), content=image)
         assert uploaded.status_code == 201
@@ -127,6 +128,7 @@ async def test_image_preview_publish_and_revoke_after_article_edit(media_apps):
 async def test_bad_image_does_not_create_cookie_or_file(media_apps, mime, body, expected):
     create_app, root = media_apps
     async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        await establish_session(client)
         response = await client.post("/media/images", headers=upload_headers(mime), content=body)
         assert response.status_code == expected
         assert "set-cookie" not in response.headers
@@ -137,6 +139,7 @@ async def test_upload_and_storage_limits_follow_settings(media_apps, monkeypatch
     create_app, root = media_apps
     monkeypatch.setenv("MAX_IMAGE_UPLOAD_BYTES", "10")
     async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        await establish_session(client)
         too_large = await client.post("/media/images", headers=upload_headers(), content=png())
         assert too_large.status_code == 413
         assert "set-cookie" not in too_large.headers
@@ -145,6 +148,7 @@ async def test_upload_and_storage_limits_follow_settings(media_apps, monkeypatch
     monkeypatch.setenv("MAX_IMAGE_UPLOAD_BYTES", str(5 * 1024 * 1024))
     monkeypatch.setenv("MAX_MEDIA_STORAGE_BYTES", "1")
     async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        await establish_session(client)
         full = await client.post("/media/images", headers=upload_headers(), content=png())
         assert full.status_code == 413
         assert "set-cookie" not in full.headers
@@ -154,6 +158,7 @@ async def test_upload_and_storage_limits_follow_settings(media_apps, monkeypatch
 async def test_upload_enforces_csrf_and_stream_limit(media_apps):
     create_app, root = media_apps
     async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        await establish_session(client)
         denied = await client.post("/media/images", headers={"Content-Type": "image/png"}, content=png())
         assert denied.status_code == 403
 
@@ -172,6 +177,7 @@ async def test_other_raster_formats_are_served_as_valid_png(media_apps, format_n
     data = BytesIO()
     Image.new("RGB", (4, 3), "red").save(data, format=format_name)
     async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        await establish_session(client)
         uploaded = await client.post("/media/images", headers=upload_headers(mime), content=data.getvalue())
         assert uploaded.status_code == 201
         image = await client.get(uploaded.headers["location"])
@@ -188,6 +194,7 @@ async def test_png_is_reencoded_without_metadata_or_trailing_bytes(media_apps):
     metadata.add_text("Comment", "metadata marker")
     Image.new("RGBA", (1, 1), (12, 34, 56, 78)).save(data, format="PNG", pnginfo=metadata)
     async with LifespanManager(create_app()) as manager, browser(manager) as client:
+        await establish_session(client)
         uploaded = await client.post(
             "/media/images", headers=upload_headers(), content=data.getvalue() + b"trailing marker"
         )

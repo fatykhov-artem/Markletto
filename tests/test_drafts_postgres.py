@@ -7,16 +7,17 @@ import pytest
 from asgi_lifespan import LifespanManager
 from sqlalchemy import text
 
-from test_author_requests import COOKIE, ORIGIN, WRITE_HEADERS
+from test_author_requests import COOKIE, ORIGIN, WRITE_HEADERS, establish_session
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 
 @pytest.fixture
-def apps(migrated_database, monkeypatch):
+def apps(migrated_database, monkeypatch, tmp_path):
     from app.main import create_app
 
     monkeypatch.setenv("MARKLETTO_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("MARKLETTO_MEDIA_DIR", str(tmp_path / "media"))
     return create_app
 
 
@@ -26,17 +27,36 @@ def browser(manager, **kwargs):
     )
 
 
+def session_ids(app, token):
+    digest = sha256(token.encode("ascii")).digest()
+    with app.state.engine.connect() as conn:
+        return conn.execute(
+            text(
+                "SELECT s.id, s.author_id FROM browser_sessions s "
+                "WHERE s.token_hash = :digest"
+            ),
+            {"digest": digest},
+        ).one()
+
+
 async def test_existing_private_draft_remains_accessible_only_via_its_link(apps):
     app = apps()
     async with LifespanManager(app) as manager, browser(manager) as owner, browser(manager) as reader:
-        assert (await owner.post("/author", headers=WRITE_HEADERS)).status_code == 204
-        token_hash = sha256(owner.cookies[COOKIE].encode("ascii")).digest()
+        await establish_session(owner)
+        session_id, author_id = session_ids(app, owner.cookies[COOKIE])
         article_id = uuid4()
         with app.state.engine.begin() as conn:
             conn.execute(text(
                 "INSERT INTO articles (id, author_id, title, author_name, markdown) "
-                "SELECT :id, id, 'Old draft', 'Author', '# Before' FROM authors WHERE token_hash = :hash"
-            ), {"id": article_id, "hash": token_hash})
+                "VALUES (:id, :author, 'Old draft', 'Author', '# Before')"
+            ), {"id": article_id, "author": author_id})
+            # Legacy drafts created before the permission migration have no
+            # grant and stay private/inaccessible; grant explicitly here to
+            # exercise the permissioned draft flow.
+            conn.execute(text(
+                "INSERT INTO article_permissions (article_id, session_id, expires_at) "
+                "VALUES (:article, :session, now() + interval '365 days')"
+            ), {"article": article_id, "session": session_id})
 
         edit = f"/drafts/{article_id}"
         old = await owner.get(edit)
@@ -64,3 +84,29 @@ async def test_existing_private_draft_remains_accessible_only_via_its_link(apps)
         redirect = await owner.get(edit)
         assert redirect.status_code == 303 and redirect.headers["location"] == public
         assert (await reader.get(edit)).status_code == 404
+
+
+async def test_legacy_draft_without_permission_is_kept_but_not_editable(apps):
+    app = apps()
+    async with LifespanManager(app) as manager, browser(manager) as owner:
+        await establish_session(owner)
+        _, author_id = session_ids(app, owner.cookies[COOKIE])
+        article_id = uuid4()
+        with app.state.engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO articles (id, author_id, title, author_name, markdown) "
+                "VALUES (:id, :author, 'Legacy draft', 'Author', 'Kept')"
+            ), {"id": article_id, "author": author_id})
+            row = conn.execute(
+                text("SELECT markdown FROM articles WHERE id = :id"), {"id": article_id}
+            ).scalar()
+        assert row == "Kept"
+        assert (await owner.get(f"/drafts/{article_id}")).status_code == 404
+        assert (await owner.post(
+            f"/drafts/{article_id}/publish", headers=WRITE_HEADERS,
+            json={"title": "New", "author_name": "Author", "markdown": "New"},
+        )).status_code == 404
+        with app.state.engine.connect() as conn:
+            assert conn.scalar(
+                text("SELECT markdown FROM articles WHERE id = :id"), {"id": article_id}
+            ) == "Kept"

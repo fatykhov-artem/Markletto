@@ -1,12 +1,13 @@
 import {Decoration, DecorationSet, EditorView} from "prosemirror-view";
 import "prosemirror-view/style/prosemirror.css";
-import {openMarkdown} from "./markdown.mjs";
+import {openMarkdown, setAllowExternalImages} from "./markdown.mjs";
 import {createEditorState} from "./behavior.mjs";
 import {mountBlockControls} from "./block-controls.mjs";
 import {applyCodeSettings, codeSettingsFromDoc} from "./code-block.mjs";
 import {createCodeBlockNodeView} from "./code-block-editor.mjs";
 import {mountFormatting} from "./format.mjs";
 import {mountImageUploads} from "./images.mjs";
+import {purgeLegacyHistory} from "./ai/history.mjs";
 import {mountLocalAI} from "./ai/model-ui.mjs";
 import {aiResultHighlight, mountSelectionEdit} from "./ai/selection-edit.mjs";
 import {keepCaretVisible, mountMobileViewport} from "./mobile.mjs";
@@ -14,6 +15,7 @@ import {applyShortcutTooltips, createShortcutHandlers, isMacPlatform, mountEdito
 import {applyHistoryTransaction} from "./undo-history.mjs";
 
 const mount = document.getElementById("visual-editor");
+try { purgeLegacyHistory(window.localStorage); } catch { /* Storage restrictions must not affect the editor. */ }
 const localAI = mountLocalAI(document);
 const mobileViewport = mountMobileViewport(document);
 document.addEventListener("pagehide", event => {
@@ -24,6 +26,8 @@ document.addEventListener("pagehide", event => {
 
 if (mount) {
     const shell = mount.parentElement;
+    const form = document.getElementById("draft-editor");
+    setAllowExternalImages(form?.dataset?.allowExternalImages !== "false");
     const value = document.getElementById("content");
     const codeSettingsInput = document.getElementById("code-settings");
     const status = document.getElementById("editor-status");
