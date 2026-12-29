@@ -6,6 +6,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const authorName = document.getElementById("author-name");
     const markdown = document.getElementById("content");
     const codeSettings = document.getElementById("code-settings");
+    const tableSettings = document.getElementById("table-settings");
     const publishButton = document.getElementById("publish-button");
     const publishLabel = document.getElementById("publish-label");
     const publishIcon = document.getElementById("publish-icon");
@@ -200,9 +201,19 @@ document.addEventListener("DOMContentLoaded", () => {
             return [];
         }
     }
+    function parseTableSettings() {
+        if (!tableSettings || !tableSettings.value) return [];
+        try {
+            const parsed = JSON.parse(tableSettings.value);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    }
     const snapshot = () => {
         const result = {title: title.value, author_name: authorName.value, markdown: markdown.value};
         if (codeSettings) result.code_settings = parseCodeSettings();
+        if (tableSettings) result.table_settings = parseTableSettings();
         return result;
     };
     let baseline = snapshot();

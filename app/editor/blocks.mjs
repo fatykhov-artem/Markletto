@@ -2,6 +2,7 @@ import {Fragment} from "prosemirror-model";
 import {NodeSelection, Selection, TextSelection} from "prosemirror-state";
 import {closeHistory} from "prosemirror-history";
 import {schema} from "./markdown.mjs";
+import {createTableNode} from "./table-data.mjs";
 import {DEFER_HISTORY_CLOSE, IMAGE_HISTORY_META} from "./undo-history.mjs";
 
 const {paragraph, heading, blockquote, bullet_list, ordered_list, list_item,
@@ -17,6 +18,7 @@ const createBlock = {
     "bullet-list": () => bullet_list.create({tight: true}, list_item.create(null, paragraph.create())),
     "numbered-list": () => ordered_list.create({tight: true}, list_item.create(null, paragraph.create())),
     divider: () => horizontal_rule.create(),
+    table: () => createTableNode(2, 1),
 };
 
 export function createImagePlaceholder() {
@@ -69,7 +71,11 @@ export function insertBlock(state, index, kind) {
     const end = at + current.nodeSize;
     const block = createBlock[kind]();
     const start = isEmpty(current) ? at : end;
-    const content = block.isAtom && end === state.doc.content.size
+    const nextNode = index + 1 < state.doc.childCount ? state.doc.child(index + 1) : null;
+    const needsParagraph = kind === "table"
+        ? !(nextNode && nextNode.type === paragraph)
+        : block.isAtom && end === state.doc.content.size;
+    const content = needsParagraph
         ? Fragment.fromArray([block, paragraph.create()])
         : block;
     const tr = selectInserted(state.tr.replaceWith(start, end, content), start, kind, block).scrollIntoView();

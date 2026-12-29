@@ -1,5 +1,5 @@
 import MarkdownIt from "markdown-it";
-import {Fragment, Schema} from "prosemirror-model";
+import {Fragment, Mark, Schema} from "prosemirror-model";
 import {schema as commonmark, MarkdownParser, MarkdownSerializer, MarkdownSerializerState,
     defaultMarkdownParser, defaultMarkdownSerializer} from "prosemirror-markdown";
 
@@ -64,8 +64,11 @@ const nodes = commonmark.spec.nodes
                 ["span", {class: "image-placeholder"}, "Add image"]],
         },
         soft_break: {inline: true, group: "inline", selectable: false, toDOM: () => ["span", " "]},
-        table: {group: "block", content: "table_row+", atom: true, isolating: true,
-            toDOM: () => ["div", {class: "table-scroll", contenteditable: "false"}, ["table", ["tbody", 0]]]},
+        table: {
+            group: "block", content: "table_row+", atom: true, isolating: true,
+            attrs: {fills: {default: null}},
+            toDOM: () => ["div", {class: "table-scroll", contenteditable: "false"}, ["table", ["tbody", 0]]],
+        },
         table_row: {content: "(table_header | table_cell)+", toDOM: () => ["tr", 0]},
         table_header: cell("th"),
         table_cell: cell("td"),
@@ -103,6 +106,17 @@ function underlineRule(state, silent) {
     return true;
 }
 markdownIt.inline.ruler.before("escape", "underline", underlineRule);
+function controlledBreakRule(state, silent) {
+    const src = state.src;
+    const start = state.pos;
+    if (src.charCodeAt(start) !== 0x3c) return false;
+    const match = /^<br(?:\s*\/)?>/i.exec(src.slice(start, state.posMax));
+    if (!match) return false;
+    if (!silent) state.push("hardbreak", "br", 0);
+    state.pos = start + match[0].length;
+    return true;
+}
+markdownIt.inline.ruler.before("escape", "controlled_break", controlledBreakRule);
 export const EMPTY_LINE_MARKER = "\u200b";
 const lineSeparator = "\u2028";
 markdownIt.core.ruler.after("text_join", "editor_line_separator", state => {
@@ -144,6 +158,98 @@ const parser = new MarkdownParser(schema, markdownIt, {
     th: {block: "table_header", getAttrs: token => ({align: alignment(token)})},
     td: {block: "table_cell", getAttrs: token => ({align: alignment(token)})},
 });
+
+// Inline-only parsing for GFM table cells. Block syntax is intentionally not
+// recognized here: headings, lists, quotes and code fences stay literal text.
+export function parseInlineContent(value) {
+    const source = String(value ?? "").replace(/\r?\n|\r/g, " ");
+    const tokens = markdownIt.parseInline(source, {});
+    const children = tokens[0]?.children || [];
+    const parts = [];
+    let marks = Mark.none;
+    const addText = (text, extra = []) => {
+        if (!text) return;
+        let set = marks;
+        for (const mark of extra) set = mark.addToSet(set);
+        parts.push(schema.text(text, set));
+    };
+    const addMark = mark => {
+        if (mark) marks = mark.addToSet(marks);
+    };
+    const removeMark = name => {
+        marks = marks.filter(mark => mark.type.name !== name);
+    };
+    const links = [];
+    for (const token of children) {
+        switch (token.type) {
+            case "text":
+                addText(token.content);
+                break;
+            case "softbreak":
+                addText(" ");
+                break;
+            case "hardbreak":
+                parts.push(schema.nodes.hard_break.create());
+                break;
+            case "code_inline":
+                addText(token.content, [schema.marks.code.create()]);
+                break;
+            case "strong_open": addMark(schema.marks.strong.create()); break;
+            case "strong_close": removeMark("strong"); break;
+            case "em_open": addMark(schema.marks.em.create()); break;
+            case "em_close": removeMark("em"); break;
+            case "s_open": addMark(schema.marks.strike.create()); break;
+            case "s_close": removeMark("strike"); break;
+            case "u_open": addMark(schema.marks.underline.create()); break;
+            case "u_close": removeMark("underline"); break;
+            case "link_open": {
+                const href = safeLink(token.attrGet("href") || "");
+                const link = href ? schema.marks.link.create({href, title: token.attrGet("title")}) : null;
+                links.push(link);
+                addMark(link);
+                break;
+            }
+            case "link_close": {
+                const link = links.pop();
+                if (link) {
+                    let next = Mark.none;
+                    let removed = false;
+                    marks.forEach(mark => {
+                        if (!removed && mark.type === link.type && mark.attrs.href === link.attrs.href) {
+                            removed = true;
+                            return;
+                        }
+                        next = mark.addToSet(next);
+                    });
+                    marks = next;
+                }
+                break;
+            }
+            case "image": {
+                // Keep the parsed Markdown source intact like the top-level parser;
+                // display-time policies (safeImage) filter the rendered src instead.
+                const src = token.attrGet("src");
+                const alt = markdownIt.renderer.renderInlineAsText(token.children || [], markdownIt.options, {});
+                if (src) {
+                    parts.push(schema.nodes.image.create(
+                        {src, title: token.attrGet("title"), alt}, null, marks,
+                    ));
+                } else if (alt) {
+                    addText(alt);
+                }
+                break;
+            }
+            case "html_inline":
+                // Raw HTML stays literal text because the dialect disables HTML.
+                addText(token.content);
+                break;
+            default:
+                if (token.content) addText(token.content);
+                break;
+        }
+    }
+    return Fragment.fromArray(parts);
+}
 
 const baseNodes = defaultMarkdownSerializer.nodes;
 const baseMarks = defaultMarkdownSerializer.marks;
@@ -255,6 +361,11 @@ const serializer = new MarkdownSerializer({
     },
     soft_break: state => state.write("\n"),
     hard_break(state, node, parent, index) {
+        if (parent.type === schema.nodes.table_cell || parent.type === schema.nodes.table_header) {
+            // GFM table rows cannot contain physical Markdown newlines.
+            state.write("<br>");
+            return;
+        }
         // A Markdown newline would terminate an ATX heading (or a paragraph at
         // EOF). Unicode line separators keep these breaks inside the same block.
         const next = parent.maybeChild(index + 1);
@@ -313,6 +424,14 @@ const serializer = new MarkdownSerializer({
     },
 }, textOptions);
 
+// Inline Markdown for one table cell, without table pipe escaping or block
+// delimiters. The table serializer applies pipe escaping for GFM output.
+export function serializeCellInline(cellNode) {
+    const state = new MarkdownSerializerState(serializer.nodes, serializer.marks, {...cellTextOptions});
+    state.renderInline(cellNode, false);
+    return state.out;
+}
+
 function restoreEmptyParagraphs(node) {
     if (node.isText) return node;
     const children = [];
@@ -339,7 +458,8 @@ function canonicalDisplay(node) {
     if (node.isText) return node;
     const children = [];
     node.forEach(child => children.push(canonicalDisplay(child)));
-    const attrs = node.type === schema.nodes.code_block ? {...node.attrs, collapse: true} : node.attrs;
+    const attrs = node.type === schema.nodes.code_block ? {...node.attrs, collapse: true}
+        : node.type === schema.nodes.table ? {...node.attrs, fills: null} : node.attrs;
     return node.type.create(attrs, Fragment.fromArray(children), node.marks);
 }
 

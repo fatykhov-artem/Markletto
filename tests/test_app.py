@@ -93,7 +93,9 @@ async def test_editor_code_editor_gets_a_style_nonce_without_weakening_scripts(c
     assert "script-src 'self';" in policy and "'unsafe-eval'" not in policy
     assert "'unsafe-inline'" not in policy.split("style-src-attr")[0]
     assert 'id="code-settings"' in page.text
+    assert 'id="table-settings"' in page.text
     assert re.search(r'<script type="application/json" id="editor-code-settings">\[\]</script>', page.text)
+    assert re.search(r'<script type="application/json" id="editor-table-settings">\[\]</script>', page.text)
 
 
 @pytest.mark.anyio
@@ -186,7 +188,7 @@ async def test_editor_block_menu_matches_handoff_and_keeps_ai_inactive(client):
     page = await client.get("/")
     assert re.findall(r'data-block-kind="([^"]+)"', page.text) == [
         "text", "heading-1", "heading-2", "heading-3", "heading-4",
-        "bullet-list", "numbered-list", "quote", "image", "code", "divider",
+        "bullet-list", "numbered-list", "quote", "image", "code", "table", "divider",
     ]
     assert 'aria-haspopup="dialog" aria-controls="editor-add-menu" aria-expanded="false"' in page.text
     picker = page.text[page.text.index('<section class="block-picker"'):page.text.index('<div class="block-drop-indicator"')]
@@ -248,6 +250,7 @@ async def test_home_references_served_static_assets(client):
         "site.webmanifest",
         "css/tailwind.css",
         "css/design-system.css",
+        "css/table-ui.css",
         "editor/visual-editor.css",
         "editor/visual-editor.js",
         "icons/markletto/ai.svg",

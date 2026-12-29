@@ -12,6 +12,8 @@ import {mountLocalAI} from "./ai/model-ui.mjs";
 import {aiResultHighlight, mountSelectionEdit} from "./ai/selection-edit.mjs";
 import {keepCaretVisible, mountMobileViewport} from "./mobile.mjs";
 import {applyShortcutTooltips, createShortcutHandlers, isMacPlatform, mountEditorShortcuts} from "./shortcuts.mjs";
+import {applyTableSettings, tableSettingsFromDoc} from "./table-data.mjs";
+import {createTableNodeView} from "./table-node.mjs";
 import {applyHistoryTransaction} from "./undo-history.mjs";
 
 const mount = document.getElementById("visual-editor");
@@ -30,17 +32,25 @@ if (mount) {
     setAllowExternalImages(form?.dataset?.allowExternalImages !== "false");
     const value = document.getElementById("content");
     const codeSettingsInput = document.getElementById("code-settings");
+    const tableSettingsInput = document.getElementById("table-settings");
     const status = document.getElementById("editor-status");
     try {
         let loadedSettings = [];
+        let loadedTableSettings = [];
         try {
             loadedSettings = JSON.parse(document.getElementById("editor-code-settings")?.textContent || "[]");
         } catch { /* Use defaults for legacy or malformed sidecar settings. */ }
+        try {
+            loadedTableSettings = JSON.parse(document.getElementById("editor-table-settings")?.textContent || "[]");
+        } catch { /* Use defaults for legacy or malformed sidecar settings. */ }
         const opened = openMarkdown(JSON.parse(document.getElementById("editor-source").textContent));
-        const doc = applyCodeSettings(opened.doc, loadedSettings);
+        const doc = applyTableSettings(applyCodeSettings(opened.doc, loadedSettings), loadedTableSettings);
         const toMarkdown = opened.toMarkdown;
         const updateCodeSettings = () => {
             if (codeSettingsInput) codeSettingsInput.value = JSON.stringify(codeSettingsFromDoc(view.state.doc));
+        };
+        const updateTableSettings = () => {
+            if (tableSettingsInput) tableSettingsInput.value = JSON.stringify(tableSettingsFromDoc(view.state.doc));
         };
         let updateControls = () => {};
         let updateFormatting = () => {};
@@ -67,6 +77,7 @@ if (mount) {
                 image_placeholder: uploads.nodeView,
                 image: uploads.imageNodeView,
                 code_block: createCodeBlockNodeView(mount.dataset.cspNonce || ""),
+                table: createTableNodeView(),
             },
             attributes: {
                 class: "article-body visual-document", role: "textbox", "aria-label": "Article content",
@@ -90,6 +101,7 @@ if (mount) {
                 if (tr.docChanged && !view.state.doc.eq(previous)) {
                     value.value = toMarkdown(view.state.doc);
                     updateCodeSettings();
+                    updateTableSettings();
                     // The existing publication and dirty-state code reads this bridge.
                     value.dispatchEvent(new Event("input", {bubbles: true}));
                 }
@@ -128,6 +140,7 @@ if (mount) {
         updateControls();
         value.value = toMarkdown(doc);
         updateCodeSettings();
+        updateTableSettings();
         const publishButton = document.getElementById("publish-button");
         if (publishButton) {
             publishButton.dataset.editorReady = "true";

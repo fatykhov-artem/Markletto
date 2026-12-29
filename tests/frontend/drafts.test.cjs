@@ -41,7 +41,7 @@ function createTimers() {
     };
 }
 
-function openEditor({locks, fetch, author, articlePath = "", legacy = false, reader = false, version = "", codeSettings, editorReady = true, isSecureContext, locationProtocol = "https:", crypto = {
+function openEditor({locks, fetch, author, articlePath = "", legacy = false, reader = false, version = "", codeSettings, tableSettings, editorReady = true, isSecureContext, locationProtocol = "https:", crypto = {
     getRandomValues(bytes) {
         for (let index = 0; index < bytes.length; index++) bytes[index] = (index * 37 + 11) % 256;
         return bytes;
@@ -100,6 +100,7 @@ function openEditor({locks, fetch, author, articlePath = "", legacy = false, rea
         "editor-status": {},
     };
     if (codeSettings !== undefined) elements["code-settings"] = {value: codeSettings};
+    if (tableSettings !== undefined) elements["table-settings"] = {value: tableSettings};
     const publicationFetch = fetch;
     const sessionFetch = author || (async () => ({status: 204}));
     const wrappedFetch = async (url, options) => {
@@ -134,6 +135,7 @@ function openEditor({locks, fetch, author, articlePath = "", legacy = false, rea
         publish: () => formListeners.get("submit")({preventDefault() {}}),
         change: (field, value) => { fields[field].value = value; formListeners.get("input")(); },
         setCodeSettings: (value) => { elements["code-settings"].value = value; formListeners.get("input")(); },
+        setTableSettings: (value) => { elements["table-settings"].value = value; formListeners.get("input")(); },
         warning: () => {
             let prevented = false;
             windowListeners.get("beforeunload")?.({preventDefault() { prevented = true; }});
@@ -442,6 +444,30 @@ test("code settings are persisted separately and sent only when changed", async 
     await editor.publish();
     assert.deepEqual(payloads[1], {code_settings: [{language: "python", collapse: false}]});
     assert.equal(editor.warning(), false);
+});
+
+
+test("table settings are persisted separately, track dirty state and are sent only when changed", async () => {
+    const payloads = [];
+    const editor = openEditor({
+        articlePath: publicPath,
+        tableSettings: '[{"fills":[[0,5],[0,0]]}]',
+        fetch: async (_url, options) => {
+            payloads.push(JSON.parse(options.body));
+            return {status: 204};
+        },
+    });
+    assert.equal(editor.warning(), false);
+    editor.setTableSettings('[{"fills":[[0,6],[0,0]]}]');
+    assert.equal(editor.warning(), true);
+    await editor.publish();
+    assert.deepEqual(payloads[0], {table_settings: [{fills: [[0, 6], [0, 0]]}]});
+    assert.equal(editor.warning(), false);
+    editor.change("title", "Renamed");
+    await editor.publish();
+    assert.deepEqual(payloads[1], {title: "Renamed"});
+    editor.setTableSettings("not json");
+    assert.equal(editor.warning(), true);
 });
 
 

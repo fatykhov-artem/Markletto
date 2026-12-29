@@ -286,6 +286,7 @@ export function keepCaretVisible(page, view) {
     if (!isMobileView(win) || !view?.dom) return;
     const active = page.activeElement;
     if (!active || !view.dom.contains(active)) return;
+    if (active.closest?.(".table-node, .mk-table-ui")) return;
     if (page.querySelector("dialog[open]") || page.querySelector(".editor-modal-backdrop:not([hidden])") ||
         page.querySelector(".ai-backdrop:not([hidden])") || page.querySelector(".link-popover:not([hidden])")) return;
     const metrics = viewportMetrics(win.innerHeight, win.visualViewport, {editableFocused: true});

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
@@ -229,7 +230,42 @@ for _underline_parser in (_parser, _highlighted_parser):
     _underline_parser.inline.ruler.before("escape", "underline", underline_inline)
 
 
+CONTROLLED_BR = re.compile(r"<br(?:\s*/)?>", re.IGNORECASE)
+
+
+def controlled_br_inline(state, silent):
+    """Recognize only the controlled, attribute-free inline line break tag."""
+    match = CONTROLLED_BR.match(state.src, state.pos, state.posMax)
+    if not match:
+        return False
+    if not silent:
+        state.push("hardbreak", "br", 0)
+    state.pos = match.end()
+    return True
+
+
+for _br_parser in (_parser, _highlighted_parser):
+    _br_parser.inline.ruler.before("escape", "controlled_br", controlled_br_inline)
+
+
+TABLE_ALIGNMENTS = {"left", "center", "right"}
+TABLE_FILL_VALUES = {str(value) for value in range(1, 7)}
+
+
+def _table_render_state(env):
+    state = env.get("_table_render_state") if isinstance(env, dict) else None
+    if not isinstance(state, dict):
+        state = {"table": -1, "row": -1, "column": 0}
+        if isinstance(env, dict):
+            env["_table_render_state"] = state
+    return state
+
+
 def render_table_open(renderer, tokens, idx, options, env):
+    state = _table_render_state(env)
+    state["table"] += 1
+    state["row"] = -1
+    state["column"] = 0
     wrapper = '<div class="table-scroll" tabindex="0" role="region" aria-label="Table">'
     return wrapper + renderer.renderToken(tokens, idx, options, env)
 
@@ -238,9 +274,50 @@ def render_table_close(renderer, tokens, idx, options, env):
     return renderer.renderToken(tokens, idx, options, env) + "</div>\n"
 
 
-# Insert scroll containers only for actual table tokens in published articles.
+def render_table_row_open(renderer, tokens, idx, options, env):
+    state = _table_render_state(env)
+    state["row"] += 1
+    state["column"] = 0
+    return renderer.renderToken(tokens, idx, options, env)
+
+
+def render_table_cell_open(renderer, tokens, idx, options, env):
+    token = tokens[idx]
+    state = _table_render_state(env)
+    row = state["row"]
+    column = state["column"]
+    state["column"] += 1
+    if token.attrs:
+        style = str(token.attrGet("style") or "")
+        token.attrs.pop("style", None)
+        align = style.removeprefix("text-align:").strip() if style.startswith("text-align:") else ""
+        if align in TABLE_ALIGNMENTS:
+            token.attrSet("data-align", align)
+    fill = 0
+    settings = env.get("table_settings") if isinstance(env, dict) else None
+    if isinstance(settings, list) and 0 <= state["table"] < len(settings):
+        setting = settings[state["table"]]
+        fills = setting.get("fills") if isinstance(setting, dict) else None
+        if (
+            isinstance(fills, list)
+            and 0 <= row < len(fills)
+            and isinstance(fills[row], list)
+            and 0 <= column < len(fills[row])
+        ):
+            candidate = fills[row][column]
+            if isinstance(candidate, int) and not isinstance(candidate, bool) and 0 <= candidate <= 6:
+                fill = candidate
+    if fill:
+        token.attrSet("data-fill", str(fill))
+    return renderer.renderToken(tokens, idx, options, env)
+
+
+# Insert scroll containers and validated table metadata only in published articles.
 _highlighted_parser.add_render_rule("table_open", render_table_open)
 _highlighted_parser.add_render_rule("table_close", render_table_close)
+_highlighted_parser.add_render_rule("tr_open", render_table_row_open)
+_highlighted_parser.add_render_rule("th_open", render_table_cell_open)
+_highlighted_parser.add_render_rule("td_open", render_table_cell_open)
 _highlighted_parser.add_render_rule("fence", render_code_block)
 _highlighted_parser.add_render_rule("code_block", render_code_block)
 
@@ -262,13 +339,19 @@ def image_src(value: str, *, allow_external_images: bool = True) -> str | None:
 
 
 def filter_attribute(tag: str, attr: str, value: str) -> str | None:
-    return image_src(value) if (tag, attr) == ("img", "src") else value
+    if (tag, attr) == ("img", "src"):
+        return image_src(value)
+    if attr == "data-align":
+        return value if tag in {"th", "td"} and value in TABLE_ALIGNMENTS else None
+    if attr == "data-fill":
+        return value if tag in {"th", "td"} and value in TABLE_FILL_VALUES else None
+    return value
 
 
 def filter_attribute_local_images(tag: str, attr: str, value: str) -> str | None:
     if (tag, attr) == ("img", "src"):
         return image_src(value, allow_external_images=False)
-    return value
+    return filter_attribute(tag, attr, value)
 
 
 def image_details(source: str) -> Iterator[tuple[str, str]]:
@@ -298,6 +381,8 @@ def markdown_description(source: str) -> str:
                     parts.append(child.content)
                 elif child.type in {"softbreak", "hardbreak", "image"}:
                     parts.append(" ")
+                elif child.type == "html_inline" and CONTROLLED_BR.fullmatch(child.content or ""):
+                    parts.append(" ")
             blocks.append("".join(parts))
         elif token.type in {"fence", "code_block"}:
             blocks.append(token.content)
@@ -312,6 +397,7 @@ CLEANER_TAGS = {
 }
 CLEANER_ATTRIBUTES = {
     "a": {"href", "title"}, "ol": {"start"}, "img": {"src", "alt", "title"},
+    "th": {"data-align", "data-fill"}, "td": {"data-align", "data-fill"},
     "div": {
         "tabindex", "role", "aria-label", "data-code-block", "data-collapse",
         "data-collapsed", "data-code-footer",
@@ -350,11 +436,14 @@ _cleaner_local_images = _cleaner_for(False)
 
 def render_markdown(
     source: str, *, highlight_code: bool = False, code_settings: list | None = None,
-    allow_external_images: bool = True,
+    table_settings: list | None = None, allow_external_images: bool = True,
 ) -> str:
     """Return sanitized HTML; never change the persisted source."""
     if highlight_code:
-        html = _highlighted_parser.render(source, {"code_settings": code_settings or []})
+        html = _highlighted_parser.render(source, {
+            "code_settings": code_settings or [],
+            "table_settings": table_settings or [],
+        })
     else:
         html = _parser.render(source)
     cleaner = _cleaner if allow_external_images else _cleaner_local_images

@@ -64,6 +64,9 @@ class Article(Base):
     code_settings: Mapped[list] = mapped_column(
         JSON, nullable=False, default=list, server_default="[]"
     )
+    table_settings: Mapped[list] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     status: Mapped[str] = mapped_column(String(16), server_default="draft", nullable=False)
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1, nullable=False)
     publish_key_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32))

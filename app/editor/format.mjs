@@ -23,6 +23,14 @@ export function normalizeLinkUrl(value) {
     return normalized;
 }
 
+export function openExternalLink(popover, adapter, options = {}) {
+    return popover?.__marklettoLinkController?.openExternal(adapter, options) === true;
+}
+
+export function closeExternalLink(popover, adapter) {
+    return popover?.__marklettoLinkController?.closeExternal(adapter) === true;
+}
+
 export function middleTruncate(value, maxWidth, measure) {
     const text = String(value ?? "");
     const characters = Array.from(text);
@@ -454,6 +462,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     const moreMenu = page.getElementById?.("editor-more-menu") || toolbar.querySelector("#editor-more-menu");
     const moreActions = [...(moreMenu?.querySelectorAll("[data-toolbar-action]") || [])];
     const mobile = () => isMobileView(win);
+    const tableTarget = target => !!target?.closest?.(".table-node, .mk-table-ui");
     const measureCanvas = page.createElement("canvas");
     let dismissed = null;
     let selecting = false;
@@ -475,6 +484,14 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function topLevelIndex(state) {
+        const active = page.activeElement;
+        const tableNode = active?.closest?.(".table-node");
+        if (tableNode && view.dom.contains(tableNode)) {
+            let top = tableNode;
+            while (top.parentElement && top.parentElement !== view.dom) top = top.parentElement;
+            const index = [...view.dom.children].indexOf(top);
+            if (index >= 0 && index < state.doc.childCount) return index;
+        }
         const {doc, selection} = state;
         let found = 0;
         doc.forEach((node, offset, index) => {
@@ -563,13 +580,26 @@ export function mountFormatting(view, toolbar, promptPanel) {
             linkPopover.style.removeProperty("top");
             return;
         }
-        const {from, to} = linkTarget.selection;
-        const start = view.coordsAtPos(from, 1);
-        const end = view.coordsAtPos(to, -1);
         const {clientWidth: width, clientHeight: height} = page.documentElement;
-        const x = (start.left + end.left) / 2 - linkPopover.offsetWidth / 2;
-        const above = start.top - linkPopover.offsetHeight - 8;
-        const y = above >= 8 ? above : Math.min(start.bottom + 8, end.bottom + 8);
+        let x;
+        let y;
+        if (linkTarget.external) {
+            const rect = linkTarget.adapter?.anchorRect?.() || {left: 0, right: 0, top: 0, bottom: 0};
+            const left = rect.left ?? 0;
+            const right = rect.right ?? left;
+            const top = rect.top ?? 0;
+            const bottom = rect.bottom ?? top;
+            x = (left + right) / 2 - linkPopover.offsetWidth / 2;
+            const above = top - linkPopover.offsetHeight - 8;
+            y = above >= 8 ? above : Math.min(bottom + 8, height - linkPopover.offsetHeight - 8);
+        } else {
+            const {from, to} = linkTarget.selection;
+            const start = view.coordsAtPos(from, 1);
+            const end = view.coordsAtPos(to, -1);
+            x = (start.left + end.left) / 2 - linkPopover.offsetWidth / 2;
+            const above = start.top - linkPopover.offsetHeight - 8;
+            y = above >= 8 ? above : Math.min(start.bottom + 8, end.bottom + 8);
+        }
         linkPopover.style.left = `${Math.max(8, Math.min(x, width - linkPopover.offsetWidth - 8))}px`;
         linkPopover.style.top = `${Math.max(8, Math.min(y, height - linkPopover.offsetHeight - 8))}px`;
     }
@@ -858,6 +888,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
     }
 
     function closeLink() {
+        const external = linkTarget?.external ? linkTarget.adapter : null;
         linkTarget = null;
         setLinkOpen(false);
         if (linkPopover?.contains(page.activeElement)) page.activeElement.blur?.();
@@ -867,10 +898,11 @@ export function mountFormatting(view, toolbar, promptPanel) {
             linkPopover.style.removeProperty("left");
             linkPopover.style.removeProperty("top");
         }
-        linkButton.setAttribute("aria-expanded", "false");
+        linkButton?.setAttribute("aria-expanded", "false");
         input?.removeAttribute("aria-invalid");
         if (input) input.value = "";
         resetCopyButton();
+        external?.onClose?.();
     }
 
     function showLink(mode, focus = true) {
@@ -880,6 +912,7 @@ export function mountFormatting(view, toolbar, promptPanel) {
         closeMoreMenu();
         toolbar.hidden = true;
         linkPopover.hidden = false;
+        if (linkTarget.external) linkTarget.adapter?.onShow?.(mode);
         if (mobile()) setLinkOpen(true);
         linkPopover.dataset.mode = mode;
         linkButton.setAttribute("aria-expanded", "true");
@@ -922,15 +955,20 @@ export function mountFormatting(view, toolbar, promptPanel) {
 
     function update(tr) {
         const mobileMode = mobile();
+        const tableFocus = tableTarget(page.activeElement);
+        const tableSelected = view.state.selection?.node?.type?.name === "table";
+        const tableActive = tableFocus || tableSelected ||
+            !!page.querySelector?.(".table-node [data-selected], .table-toolbar:not([hidden])");
         if (!mobileMode) mobileEditorActive = false;
-        if (mobileMode && tr && (tr.docChanged || tr.selectionSet) &&
+        if (mobileMode && tableActive) mobileEditorActive = false;
+        if (mobileMode && !tableActive && tr && (tr.docChanged || tr.selectionSet) &&
             (view.hasFocus?.() || view.dom.contains(page.activeElement))) {
             mobileEditorActive = true;
         }
         if (typeMenuOpen && tr?.docChanged) closeTypeMenu();
         if (moreMenuOpen && tr?.docChanged) closeMoreMenu(false);
         const {doc, selection} = view.state;
-        if (linkTarget) {
+        if (linkTarget && !linkTarget.external) {
             const target = tr?.docChanged && doc === tr.doc ? linkTarget.selection.map(doc, tr.mapping) :
                 linkTarget.selection;
             const selectionMatches = linkTarget.mode !== "add" || target.eq(selection);
@@ -954,15 +992,17 @@ export function mountFormatting(view, toolbar, promptPanel) {
             promptPanel?.contains(active) || linkPopover?.contains(active);
         const outsideField = active && !view.dom.contains(active) && !ownsFocus &&
             active.matches?.("input, textarea, select");
-        const editorActive = !!view.hasFocus?.() || (!!active && view.dom.contains(active));
+        const editorActive = !tableActive &&
+            (!!view.hasFocus?.() || (!!active && view.dom.contains(active)));
         const aiOpen = !!promptPanel && !promptPanel.hidden;
         const codeSettingsOpen = mobileMode && !!page.querySelector?.(".code-settings:not([hidden])");
         const overlayOpen = !!page.querySelector?.("dialog[open], .block-picker:not([hidden])") ||
             codeSettingsOpen;
         const modalBlocked = mobileMode && (aiOpen || overlayOpen);
-        const mobileVisible = mobileMode && !outsideField && !aiOpen && !overlayOpen &&
+        const mobileVisible = mobileMode && !tableActive &&
+            !outsideField && !aiOpen && !overlayOpen &&
             (editorActive || parts.length > 0 || toolbarFocus || mobileEditorActive);
-        const visible = !linkTarget && !dismissed && !modalBlocked &&
+        const visible = !tableActive && !linkTarget && !dismissed && !modalBlocked &&
             (mobileMode ? mobileVisible :
                 !selecting && (parts.length > 0 || mobileVisible) &&
                 (!!view.hasFocus?.() || ownsFocus || mobileVisible));
@@ -1007,6 +1047,19 @@ export function mountFormatting(view, toolbar, promptPanel) {
             input?.focus();
             return;
         }
+        if (linkTarget.external) {
+            const target = linkTarget;
+            if (target.adapter?.applyLink?.(normalized) === false) {
+                closeLink();
+                update();
+                return;
+            }
+            target.href = normalized;
+            target.mode = "view";
+            showLink("view", false);
+            update();
+            return;
+        }
         const target = linkTarget;
         const range = target.selection;
         const previousHref = target.href;
@@ -1046,6 +1099,17 @@ export function mountFormatting(view, toolbar, promptPanel) {
 
     function removeCurrentLink() {
         if (!linkTarget) return;
+        if (linkTarget.external) {
+            const target = linkTarget;
+            if (target.adapter?.removeLink?.() !== false) {
+                closeLink();
+                update();
+                return;
+            }
+            closeLink();
+            update();
+            return;
+        }
         const range = linkTarget.selection;
         const tr = applyFormat(view.state, "link", "", range);
         if (tr) {
@@ -1316,8 +1380,9 @@ export function mountFormatting(view, toolbar, promptPanel) {
     });
     cancelLink?.addEventListener("click", () => {
         if (!linkTarget) return;
+        const external = !!linkTarget.external;
         closeLink();
-        view.focus?.();
+        if (!external) view.focus?.();
         update();
     });
     removeLink?.addEventListener("click", removeCurrentLink);
@@ -1357,8 +1422,12 @@ export function mountFormatting(view, toolbar, promptPanel) {
         if (mobile()) {
             if (moreMenuOpen) closeMoreMenu(false);
             if (view.dom.contains(event.target)) {
-                mobileEditorActive = true;
-                dismissed = null;
+                if (tableTarget(event.target)) {
+                    mobileEditorActive = false;
+                } else {
+                    mobileEditorActive = true;
+                    dismissed = null;
+                }
             }
             closeTypeMenu();
             // Mobile visibility follows the editor activity state instead of
@@ -1406,8 +1475,9 @@ export function mountFormatting(view, toolbar, promptPanel) {
         if (linkTarget) {
             event.preventDefault();
             event.stopPropagation();
+            const external = !!linkTarget.external;
             closeLink();
-            view.focus();
+            if (!external) view.focus();
             update();
             return;
         }
@@ -1425,13 +1495,17 @@ export function mountFormatting(view, toolbar, promptPanel) {
         }
         if (mobile()) {
             if (view.dom.contains(event.target)) {
-                mobileEditorActive = true;
-                dismissed = null;
+                if (tableTarget(event.target)) {
+                    mobileEditorActive = false;
+                } else {
+                    mobileEditorActive = true;
+                    dismissed = null;
+                }
             } else if (!toolbar.contains(event.target) &&
                 event.target?.matches?.("input, textarea, select, [contenteditable='true'], [contenteditable='']")) {
                 mobileEditorActive = false;
             }
-        } else if (view.dom.contains(event.target)) {
+        } else if (view.dom.contains(event.target) && !tableTarget(event.target)) {
             dismissed = null;
         }
         update();
@@ -1462,6 +1536,27 @@ export function mountFormatting(view, toolbar, promptPanel) {
         reposition();
         update();
     });
+    if (linkPopover && linkTarget === null) {
+        linkPopover.__marklettoLinkController = {
+            openExternal(adapter, {mode = "add", href = ""} = {}) {
+                if (!linkPopover || !adapter) return false;
+                if (linkTarget) closeLink();
+                closeTypeMenu();
+                closeMoreMenu();
+                linkTarget = {external: true, adapter, href: href || "", mode};
+                showLink(mode, true);
+                update();
+                return true;
+            },
+            closeExternal(adapter) {
+                if (!linkTarget?.external) return false;
+                if (adapter && linkTarget.adapter !== adapter) return false;
+                closeLink();
+                update();
+                return true;
+            },
+        };
+    }
     return {
         update,
         mark: runMark,

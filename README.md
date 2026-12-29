@@ -15,11 +15,12 @@ Use it for short posts, blog articles, guides, notes, or any standalone page you
 
 ## Features
 
-- 📝 **Visual Markdown editor:** format text, add headings, lists, quotes, tables, links, and dividers without editing raw Markdown.
+- 📝 **Visual Markdown editor:** format text, add headings, lists, quotes, links, and dividers without editing raw Markdown.
+- 📊 **Rich tables:** GFM tables with inline formatting, column alignment, row/column controls, desktop and mobile multi-cell selection, and fixed cell colors stored separately from Markdown.
 - 🚀 **Instant publishing:** publish a post or article at a shareable public URL without signing up.
 - ✏️ **Edit published articles:** update your article from the same browser without changing its link.
 - ✨ **Local AI assistant:** rewrite selected text, improve your writing, or generate new content using language models that run in your browser through WebLLM.
-- 🖼️ **Images:** upload and add images to your articles.
+- 🖼️ **Images:** upload and add images to your articles; desktop readers can enlarge published images in a full-screen lightbox.
 - 💻 **Code blocks:** display code with syntax highlighting and copy controls.
 - 🛠️ **Editing tools:** block insertion and reordering, floating formatting controls, keyboard shortcuts, and undo/redo.
 - 🔗 **Link previews:** server-rendered Open Graph metadata for sharing published articles.
@@ -84,6 +85,7 @@ For contributors who want to build and modify the project, see [local developmen
 - [Local development and testing](docs/development.md)
 - [Configuration and environment variables](docs/configuration.md)
 - [Keyboard shortcuts](docs/keyboard-shortcuts.md)
+- [Tables](docs/tables.md)
 - [Local AI and model management](docs/local-ai.md)
 - [Article ownership and editing access](docs/article-ownership.md)
 - [Production deployment](docs/production.md)

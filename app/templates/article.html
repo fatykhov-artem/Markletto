@@ -22,5 +22,20 @@
 {% endblock %}
 
 {% block extra_js %}
+<svg class="image-viewer-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-maximize-2" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+</svg>
+<div class="image-viewer" data-image-viewer role="dialog" aria-modal="true" aria-label="Image preview" hidden>
+    <div class="image-viewer-content">
+        <img class="image-viewer-image" data-viewer-image alt="">
+        <div class="image-actions">
+            <button class="icon-button" type="button" data-viewer-close aria-label="Close image preview" title="Close">
+                <svg aria-hidden="true" focusable="false"><use href="#i-x"></use></svg>
+            </button>
+        </div>
+    </div>
+</div>
 <script src="{{ static_url('/js/code-block.js') }}" defer></script>
+<script src="{{ static_url('/js/image-viewer.js') }}" defer></script>
 {% endblock %}

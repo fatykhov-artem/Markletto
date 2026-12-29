@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -140,6 +140,24 @@ class CodeSetting(BaseModel):
 CodeSettings = Annotated[list[CodeSetting], Field(max_length=500)]
 
 
+class TableSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fills: list[list[Annotated[StrictInt, Field(ge=0, le=6)]]] = Field(default_factory=list)
+
+    @field_validator("fills")
+    @classmethod
+    def rectangular_fills(cls, value: list[list[int]]) -> list[list[int]]:
+        if not value:
+            return value
+        width = len(value[0])
+        if width == 0 or any(len(row) != width for row in value):
+            raise ValueError("Table fill rows must have the same non-zero length")
+        return value
+
+
+TableSettings = list[TableSetting]
+
+
 class PreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     markdown: MarkdownText
@@ -149,6 +167,7 @@ class DraftInput(PreviewInput):
     title: TitleText
     author_name: BylineText
     code_settings: CodeSettings = Field(default_factory=list)
+    table_settings: TableSettings = Field(default_factory=list)
 
 
 class DraftChanges(DraftInput):
@@ -221,6 +240,7 @@ def same_publish_content(article: Article, data: DraftInput) -> bool:
         and article.author_name == data.author_name
         and article.markdown == data.markdown
         and article.code_settings == data.model_dump()["code_settings"]
+        and article.table_settings == data.model_dump()["table_settings"]
     )
 
 
@@ -250,6 +270,7 @@ def open_draft(request: Request, article_id: UUID):
             {
                 "draft": article,
                 "editor_code_settings": article.code_settings or [],
+                "editor_table_settings": article.table_settings or [],
                 "csp_nonce": nonce,
                 "publish_path": request.url_for("publish_saved_draft", article_id=article.id).path,
             },
@@ -488,6 +509,7 @@ def _render_guest_response(
             "article_html": render_markdown(
                 article.markdown, highlight_code=True,
                 code_settings=article.code_settings or [],
+                table_settings=article.table_settings or [],
                 allow_external_images=allow_external_images,
             ),
         }
@@ -527,6 +549,7 @@ def public_article(request: Request, public_id: UUID):
                     },
                     "draft": owner_article, "article_path": path,
                     "editor_code_settings": owner_article.code_settings or [],
+                    "editor_table_settings": owner_article.table_settings or [],
                     "csp_nonce": nonce,
                 },
                 headers=page_headers(

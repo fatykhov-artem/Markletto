@@ -36,7 +36,7 @@ test("MOB-FIX-002 mobile block picker is fullscreen with pinned filter/footer an
 test("MOB-FIX-003/007 mobile toolbar persists through touch focus changes and More is outside clipping", () => {
     assert.match(formatSource, /let mobileEditorActive = false;/);
     assert.match(formatSource, /mobileEditorActive = true;[\s\S]*?mobileEditorActive = false;/);
-    assert.match(formatSource, /const mobileVisible = mobileMode && !outsideField && !aiOpen && !overlayOpen &&\s*\(editorActive \|\| parts\.length > 0 \|\| toolbarFocus \|\| mobileEditorActive\);/);
+    assert.match(formatSource, /const mobileVisible = mobileMode && !tableActive &&\s*!outsideField && !aiOpen && !overlayOpen &&\s*\(editorActive \|\| parts\.length > 0 \|\| toolbarFocus \|\| mobileEditorActive\);/);
     assert.match(formatSource, /if \(mobile\(\)\) \{\s*if \(moreMenuOpen\) closeMoreMenu\(false\);[\s\S]*?return;\s*\}\s*if \(!toolbar\.hidden\) dismiss\(false\);/s);
     assert.match(formatSource, /moreMenu\?\.addEventListener\("pointerdown", event => \{\s*if \(event\.target\.closest\?\.\("button"\)\) event\.preventDefault\?\.\(\);/s);
     assert.match(formatSource, /moreMenu\?\.addEventListener\("click", event => \{\s*if \(!moreMenuOpen\) return;[\s\S]*?runToolbarAction\(choice\.dataset\.toolbarAction\);/s);

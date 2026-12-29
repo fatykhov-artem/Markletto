@@ -21,6 +21,7 @@ test("block picker matches labels and shortcuts case-insensitively", async () =>
     assert.equal(matchesBlockQuery("Heading 2", "##", "-"), false);
     assert.equal(matchesBlockQuery("Numbered list", "1.", "-"), false);
     assert.equal(matchesBlockQuery("Code block", "", "CODE"), true);
+    assert.equal(matchesBlockQuery("Table", "", "table"), true);
     assert.equal(matchesBlockQuery("Divider", "", "table"), false);
 });
 
@@ -49,7 +50,7 @@ test("block picker markup has the reference groups, shortcuts, filter and fixed 
     ]);
     assert.deepEqual([...mediaGroup.matchAll(/\("([^"]+)", "([^"]+)", "([^"]+)"\)/g)]
         .map(match => [match[1], match[3]]), [
-        ["image", "Image"], ["code", "Code block"], ["divider", "Divider"],
+        ["image", "Image"], ["code", "Code block"], ["table", "Table"], ["divider", "Divider"],
     ]);
     assert.ok(textGroup.includes('data-block-kind="{{ kind }}"') && textGroup.includes('data-label="{{ label }}"'));
     assert.ok(listGroup.includes('data-block-kind="{{ kind }}"') && listGroup.includes('data-label="{{ label }}"'));
