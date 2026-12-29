@@ -1,0 +1,63 @@
+# Secrets, environment files and local TLS material
+.env
+.env.*
+.envrc
+/secrets/
+/certs/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local databases, media, uploads, backups and runtime data
+/var/
+/data/
+/pgdata/
+/postgres-data/
+/minio-data/
+/s3-data/
+/backups/
+/uploads/
+/media/
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
+/logs/
+/tmp/
+/.release/
+
+# Dependencies, virtual environments and tool caches
+/node_modules/
+/.venv/
+/venv/
+/env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+/.mypy_cache/
+htmlcov/
+/.cache/
+/.cbm-cache/
+/.superpowers/
+/.worktrees/
+
+# Local IDE, agent and tool configuration
+.idea/
+.vscode/
+*.code-workspace
+/.ai/
+/.opencode/
+/AGENTS.md
+/opencode.json
+/opencode.jsonc
+/DEVELOPMENT_WORKFLOW.md
+/markletto-ui/
+
+# Generated bundles and lockfiles
+/app/static/editor/visual-editor.js
+/app/static/editor/local-ai-worker.js
+/app/static/css/tailwind.css
+/package-lock.json
+/uv.lock

@@ -38,6 +38,9 @@ htmlcov/
 /node_modules/
 /.cache/
 
+# Codebase Memory MCP local index cache
+/.cbm-cache/
+
 # Local databases, S3-compatible data, uploads and backups
 /var/
 /data/
