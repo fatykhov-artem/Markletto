@@ -175,6 +175,20 @@ test("cell editing uses the rich inline model, shortcuts and link adapter", () =
     assert.match(editor, /new EditorView\(mount/);
     assert.match(editor, /applyFormat\(editing\.view\.state, kind\)/);
     assert.match(editor, /matchShortcut\(event, \{mac: isMac\}\)/);
+    assert.match(editor, /import \{isMacPlatform, MARK_ACTIONS, matchShortcut\} from "\.\.\/shortcuts\.mjs"/);
+    assert.match(editor, /const mark = MARK_ACTIONS\[action\];/);
+    assert.match(read("app/editor/shortcuts.mjs"), /if \(target\.closest\("\.cell-input"\)\) return true;/);
+    assert.match(editor, /import \{createHistoryPlugin, historyShortcut, historyShortcutPlugin\} from "\.\.\/undo-history\.mjs"/);
+    assert.match(editor, /plugins: \[createHistoryPlugin\(\), historyShortcutPlugin\(\), cellEditPlugin\(id, row, column\)\]/);
+    assert.equal(editor.includes("prosemirror-history"), false);
+    assert.equal(editor.includes("pmHistory"), false);
+    // Cell text editing keeps native selection/keyboard operations; table range
+    // selection handlers must ignore targets inside the cell editor.
+    assert.match(editor, /if \(target\.closest\("\.cell-input"\)\) return;\s*if \(editing && editing\.el === el\) \{/);
+    assert.match(editor, /const point = rect \? \{[\s\S]*?left: clamp\(event\.clientX, rect\.left \+ 1/);
+    assert.match(editor, /const coords = view\.posAtCoords\?\.\(point\);/);
+    assert.match(editor, /if \(primary && !event\.shiftKey && \(event\.code === "KeyA"/);
+    assert.match(editor, /TextSelection\.create\(view\.state\.doc, 1, maxPos\)/);
     assert.match(editor, /schema\.nodes\.hard_break\.create\(\)/);
     assert.match(editor, /openExternalLink\(linkPopoverEl\(\), adapter/);
     assert.equal(editor.includes("linkMode"), false);
@@ -184,7 +198,7 @@ test("cell editing uses the rich inline model, shortcuts and link adapter", () =
     assert.match(editor, /function linkSegments\(state\)/);
     assert.match(editor, /onClose\(\) \{[\s\S]*?syncSelection\(\);[\s\S]*?focus\(\{preventScroll: true\}\)/);
     // Shared link popover pointer interactions stay inside cell editing and close in its lifecycle.
-    assert.match(editor, /if \(event\.target\?\.closest\?\.\("#editor-link, \.link-popover"\)\) return;/);
+    assert.match(editor, /if \(target\?\.closest\?\.\("#editor-link, \.link-popover"\)\) return;/);
     assert.match(editor, /function closeEditingLink\(edit\) \{[\s\S]*?closeExternalLink\(linkPopoverEl\(\), adapter\);/);
     assert.match(editor, /function discardEditing\(\) \{[\s\S]*?closeEditingLink\(edit\);/);
     assert.match(editor, /function finishEdit\(apply\) \{[\s\S]*?closeEditingLink\(edit\);/);

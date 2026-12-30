@@ -2,7 +2,6 @@
 import {Fragment, Slice} from "prosemirror-model";
 import {EditorState, Plugin, TextSelection} from "prosemirror-state";
 import {EditorView} from "prosemirror-view";
-import {history as pmHistory, redo, undo} from "prosemirror-history";
 import {button, dialogs, divider, icon, make, menuItem, sw, trigger} from "./controls.mjs";
 import {
     cellValue, clone, fills, inline as modelInline, md, normalize, normalizeDoc,
@@ -13,8 +12,8 @@ import {paint} from "./surface.mjs";
 import {parseInlineContent, safeImage, schema, serializeCellInline} from "../markdown.mjs";
 import {activeFormat, applyFormat, closeExternalLink, normalizeLinkUrl, openExternalLink} from "../format.mjs";
 import {cellIsFullyBold, toggleCellBold} from "../table-data.mjs";
-import {historyShortcut} from "../undo-history.mjs";
-import {isMacPlatform, matchShortcut} from "../shortcuts.mjs";
+import {createHistoryPlugin, historyShortcut, historyShortcutPlugin} from "../undo-history.mjs";
+import {isMacPlatform, MARK_ACTIONS, matchShortcut} from "../shortcuts.mjs";
 
 const clamp = (value, min, max) => Math.max(min, Math.min(value, Math.max(min, max)));
 const CELL_BREAK = /<br(?:\s*\/)?>/gi;
@@ -182,22 +181,16 @@ export function createEditor(root, options = {}) {
                             TextSelection.create(view.state.doc, 1, maxPos)));
                         return true;
                     }
-                    const historyAction = historyShortcut(event);
-                    if (historyAction) {
+                    const action = matchShortcut(event, {mac: isMac});
+                    if (action === "link") {
                         event.preventDefault();
-                        if (historyAction === "undo") undo(view.state, view.dispatch, view);
-                        else redo(view.state, view.dispatch, view);
+                        openCellLink();
                         return true;
                     }
-                    const action = matchShortcut(event, {mac: isMac});
-                    if (action && ["bold", "italic", "underline", "strikethrough", "link"].includes(action)) {
+                    const mark = MARK_ACTIONS[action];
+                    if (mark) {
                         event.preventDefault();
-                        if (action === "link") {
-                            openCellLink();
-                            return true;
-                        }
-                        applyCellMark({bold: "strong", italic: "em", underline: "underline",
-                            strikethrough: "strike"}[action]);
+                        applyCellMark(mark);
                         return true;
                     }
                     return false;
@@ -224,15 +217,6 @@ export function createEditor(root, options = {}) {
                     view.dispatch(tr.scrollIntoView());
                     return true;
                 },
-                handleDOMEvents: {
-                    beforeinput(view, event) {
-                        if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return false;
-                        event.preventDefault();
-                        if (event.inputType === "historyUndo") undo(view.state, view.dispatch, view);
-                        else redo(view.state, view.dispatch, view);
-                        return true;
-                    },
-                },
             },
         });
     }
@@ -258,7 +242,7 @@ export function createEditor(root, options = {}) {
         const initialSelection = chooseSelection({doc});
         const state = EditorState.create({
             doc, selection: initialSelection, storedMarks: options.storedMarks || null,
-            plugins: [pmHistory({depth: 100, newGroupDelay: 500}), cellEditPlugin(id, row, column)],
+            plugins: [createHistoryPlugin(), historyShortcutPlugin(), cellEditPlugin(id, row, column)],
         });
         let view;
         view = new EditorView(mount, {
@@ -1185,14 +1169,31 @@ export function createEditor(root, options = {}) {
     }
     listen(document, "pointerdown", event => {
         if (read) return;
-        if (event.target?.closest?.("#editor-link, .link-popover")) return;
+        const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+        if (target?.closest?.("#editor-link, .link-popover")) return;
         const within = root.contains(event.target);
-        const el = within ? event.target.closest("td[data-r],th[data-r]") : null;
+        const el = within ? target?.closest?.("td[data-r],th[data-r]") : null;
         if (el) {
-            if (event.target.closest(".cell-input")) return;
+            if (target.closest(".cell-input")) return;
             if (editing && editing.el === el) {
+                // A click in the cell padding keeps editing active and moves the
+                // caret near the pointer instead of starting a cell range drag.
+                const view = editing.view;
+                const rect = view.dom.getBoundingClientRect?.();
+                const point = rect ? {
+                    left: clamp(event.clientX, rect.left + 1, Math.max(rect.left + 1, rect.right - 1)),
+                    top: clamp(event.clientY, rect.top + 1, Math.max(rect.top + 1, rect.bottom - 1)),
+                } : {left: event.clientX, top: event.clientY};
+                const coords = view.posAtCoords?.(point);
+                if (coords && Number.isInteger(coords.pos)) {
+                    try {
+                        const maxPos = Math.max(1, view.state.doc.content.size - 1);
+                        const pos = clamp(coords.pos, 1, maxPos);
+                        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+                    } catch { /* Keep the current caret if the click cannot be mapped. */ }
+                }
                 event.preventDefault();
-                editing.view.focus({preventScroll: true});
+                view.focus({preventScroll: true});
                 return;
             }
             if (event.pointerType === "touch" || phone) {

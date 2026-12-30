@@ -144,7 +144,7 @@ export function applyShortcutTooltips(page, {mac = isMacPlatform(page?.defaultVi
     }
 }
 
-const MARK_ACTIONS = {
+export const MARK_ACTIONS = {
     bold: "strong", italic: "em", underline: "underline", strikethrough: "strike",
 };
 const STYLE_ACTIONS = {
@@ -183,6 +183,8 @@ const mountedListeners = new WeakMap();
 function blockedEditorTarget(target, action) {
     if (!target?.closest) return false;
     if (target.closest("input, textarea, select")) return true;
+    // The rich table cell editor owns its own marks, links and shortcuts.
+    if (target.closest(".cell-input")) return true;
     // CodeMirror owns editing inside code blocks. Only the code-block toggle
     // remains meaningful there; it converts the selected code block back.
     if (target.closest(".cm-content, .code-block-editor")) return action !== "code-block";

@@ -265,6 +265,9 @@
 .mk-ui .mk-table-ui .cell-editing{box-shadow:inset 0 0 0 2px var(--blue);cursor:text}
 .mk-ui .mk-table-ui .cell-editing:after,.mk-ui .mk-table-ui .cell-editing:before{display:none}
 .mk-ui .mk-table-ui .cell-input{display:block;width:100%;min-width:0;border:0;background:transparent;padding:0;margin:0;color:inherit;font:inherit;line-height:inherit;white-space:pre-wrap;overflow-wrap:anywhere;resize:none;overflow:hidden;outline:none!important;min-height:1.5em;user-select:text;cursor:text}
+/* The outer ProseMirror hides its node selection, not the cell's text selection. */
+.mk-ui .mk-table-ui .cell-input{caret-color:auto}
+.mk-ui .mk-table-ui .cell-input *::selection,
 .mk-ui .mk-table-ui .cell-input::selection{background:var(--selection,#264b77);color:inherit}
 .mk-ui .mk-table-ui .cell-input-host{min-width:0;max-width:100%}
 .mk-ui .mk-table-ui .cell-input.cell-rich{white-space:pre-wrap;overflow:visible;min-height:1.5em}
