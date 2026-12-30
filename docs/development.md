@@ -10,6 +10,54 @@
 - **Optional local AI:** WebLLM 0.2.89 in a dedicated Web Worker, with a pinned model catalog.
 - **Tooling:** `uv` for Python, Node.js and npm for frontend builds, Docker Compose for the local stack.
 
+## Markdown round trips
+
+The editor (`app/editor/markdown.mjs`) and reader (`app/markdown.py`) use
+the CommonMark presets of markdown-it and markdown-it-py. The reference is
+[CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/), with
+[GFM tables](tables.md) and double-tilde strikethrough. This is not a full
+GFM or raw HTML renderer.
+
+- ATX headings support levels 1–6, including typed prefixes. Setext supports
+  levels 1–2. The existing menus and keyboard commands offer levels 1–4;
+  no additional type sizes or controls are defined for levels 5–6.
+- Lists and quotes can contain headings, paragraphs, nested lists and quotes,
+  thematic breaks, tables, fenced or indented code. List starts and direct
+  paragraph tightness are significant.
+- Quote and list nesting is limited to 10 container levels in the editor.
+  Block quotes, bulleted lists and numbered lists share the same counter;
+  nested list items do not add another level. Typing, Tab and list tools keep
+  the current level when an eleventh level would be created. Markdown paste is
+  clamped to the available depth by unwrapping excess containers while
+  retaining their text. Existing documents deeper than 10 open unchanged and
+  can still be reduced; only visual indentation beyond level 10 is capped.
+  The Markdown parsers are bounded at `maxNesting=256`, which is enough for
+  100 nested lists plus inline tokens without truncating allowed content.
+- Inline content supports emphasis, strong emphasis, code, images, links
+  (including linked images), angle-bracket autolinks, and controlled
+  `<u>` and `<br>` syntax. Bare domains are not automatically linked.
+  Raw HTML is escaped; URL, image and sanitization policies still apply.
+- A soft break displays as whitespace. A hard break stays in its block.
+  One blank line separates sibling blocks. Extra lines between blocks,
+  including inside a quote or list item, become empty paragraphs. After an
+  edit these use the existing standalone U+200B marker. Enter can also save
+  empty paragraphs at the end; the editor's last continuation slot is not
+  content. Leading/trailing whitespace in imported Markdown and gaps between
+  list items are not independent editable blocks.
+- An unchanged document retains its source. Edits can normalize delimiters,
+  reference links, redundant nested marks, whitespace around emphasis and
+  fence style. Compare document structure and rendered content, not Markdown
+  bytes. `table_settings` and `code_settings` follow document order, not
+  Markdown syntax. Preview accepts Markdown alone; published pages also use
+  the metadata and code highlighting. Both renderers use the same scroll
+  wrapper and alignment attributes for tables.
+
+`tests/frontend/markdown-lifecycle.test.cjs` checks selected original
+[spec examples](https://spec.commonmark.org/0.31.2/spec.json) and edits
+the parsed document before reopening. `tests/test_markdown_lifecycle.py`
+checks both rendering modes; `tests/test_tables_postgres.py` exercises the
+owner and reader views with a separate test database.
+
 ## Local development with Docker Compose
 
 The development stack is `compose.dev.yaml`. It builds the image from local

@@ -79,6 +79,7 @@ test("typing supports the agreed block and inline shortcuts", async () => {
     for (const [prefix, block, attr, value] of [
         ["# ", "heading", "level", 1], ["## ", "heading", "level", 2],
         ["### ", "heading", "level", 3], ["#### ", "heading", "level", 4],
+        ["##### ", "heading", "level", 5], ["###### ", "heading", "level", 6],
         ["> ", "blockquote"], ["- ", "bullet_list"], ["3. ", "ordered_list", "order", 3],
         ["---", "horizontal_rule"],
     ]) {

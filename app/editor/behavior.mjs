@@ -11,6 +11,10 @@ import {dividerGuardPlugin} from "./divider-guard.mjs";
 import {deleteImageBlock} from "./images.mjs";
 import {isMacPlatform, isPlainPasteShortcut} from "./shortcuts.mjs";
 import {createHistoryPlugin, historyShortcutPlugin, historyTrackerPlugin} from "./undo-history.mjs";
+import {
+    MAX_NESTING_DEPTH, clampNesting, nestingDepthAt, nestingGuardPlugin,
+    nestingTransactionAllowed, selectionNestingDepth,
+} from "./nesting.mjs";
 
 const {paragraph, heading, blockquote, bullet_list, ordered_list, list_item, horizontal_rule, hard_break} = schema.nodes;
 const MAX_SOURCE = 200_000;
@@ -26,7 +30,7 @@ function blockShortcut($cursor) {
     if (node.type !== paragraph || $cursor.parentOffset !== node.content.size) return null;
     if (node.childCount > 1 || !node.firstChild?.isText || node.firstChild.marks.length) return null;
     const text = node.textContent;
-    const headings = /^(#{1,4}) $/.exec(text);
+    const headings = /^(#{1,6}) $/.exec(text);
     const order = /^(\d{1,9})[.)] $/.exec(text);
     const fence = /^(`{3,}|~{3,})([A-Za-z0-9+#._-]*)\s$/.exec(text);
     let replacement, cursorOffset;
@@ -42,9 +46,11 @@ function blockShortcut($cursor) {
         replacement = heading.create({level: headings[1].length});
         cursorOffset = 1;
     } else if (text === "> ") {
+        if (nestingDepthAt($cursor) >= MAX_NESTING_DEPTH) return null;
         replacement = blockquote.create(null, paragraph.create());
         cursorOffset = 2;
     } else if (order || /^[-+*] $/.test(text)) {
+        if (nestingDepthAt($cursor) >= MAX_NESTING_DEPTH) return null;
         const type = order ? ordered_list : bullet_list;
         const attrs = order ? {order: Number(order[1]), tight: true} : {tight: true};
         replacement = type.create(attrs, list_item.create(null, paragraph.create()));
@@ -198,17 +204,27 @@ export function pasteMarkdown(view, input, options = {}) {
         view.dispatch(closeHistory(view.state.tr));
         return true;
     }
-    const converted = parseMarkdown(text);
-    const formattedSlice = converted.childCount === 1 && converted.firstChild.type === paragraph
-        ? new Slice(converted.content, 1, 1)
-        : new Slice(converted.content, 0, 0);
-    const desired = state.tr.replaceSelection(formattedSlice);
+    const parsed = parseMarkdown(text);
+    const wasPlain = plainDocument(parsed);
+    // Clamp against the actual result: replacing a selection may remove its
+    // outer containers, so a context estimate alone would flatten valid levels.
+    let converted = parsed;
+    let desired = null;
+    for (let baseDepth = 0; baseDepth <= MAX_NESTING_DEPTH; baseDepth++) {
+        converted = clampNesting(parsed, {baseDepth});
+        const formattedSlice = converted.childCount === 1 && converted.firstChild.type === paragraph
+            ? new Slice(converted.content, 1, 1)
+            : new Slice(converted.content, 0, 0);
+        const candidate = state.tr.replaceSelection(formattedSlice);
+        desired = candidate;
+        if (nestingTransactionAllowed(state.doc, candidate.doc) || baseDepth === MAX_NESTING_DEPTH) break;
+    }
     if (desired.doc.lastChild.isAtom && !desired.doc.lastChild.isTextblock) {
         desired.insert(desired.doc.content.size, paragraph.create());
         desired.setSelection(TextSelection.atEnd(desired.doc));
     }
     const serviceTail = node => node?.type === paragraph && node.childCount === 0;
-    if (plainDocument(converted)) {
+    if (wasPlain) {
         // Plain text has no Markdown conversion step; paste it atomically so
         // one Undo removes the whole inserted text, including line breaks.
         if (serviceTail(state.doc.lastChild) && !serviceTail(desired.doc.lastChild)) {
@@ -335,15 +351,42 @@ export function createEditorState(doc, options = {}) {
         createHistoryPlugin(),
         continuationPlugin(),
         historyTrackerPlugin(),
+        nestingGuardPlugin(),
         dividerGuardPlugin(),
         createMarkdownInput(options),
         keymap({
             Backspace: deleteImageBlock, Delete: deleteImageBlock,
             Enter: chainCommands(fenceEnter, newlineInCode, createParagraphNear, splitListItem(list_item), liftEmptyBlock, splitBlock),
             "Shift-Enter": chainCommands(newlineInCode, breakLine),
-            Tab: sinkListItem(list_item),
+            Tab: withinNestingLimit(list_item),
             "Shift-Tab": liftListItem(list_item),
         }),
         keymap(baseKeymap),
     ]});
+}
+
+function selectionInsideListItem(selection) {
+    const {$from} = selection;
+    for (let level = 1; level <= $from.depth; level++) {
+        if ($from.node(level).type === list_item) return true;
+    }
+    return false;
+}
+
+function withinNestingLimit(itemType) {
+    const sink = sinkListItem(itemType);
+    return (state, dispatch, view) => {
+        let candidate = null;
+        const applicable = sink(state, tr => { candidate = tr; }, view);
+        if (applicable && candidate) {
+            if (!nestingTransactionAllowed(state.doc, candidate.doc)) return true;
+            if (!dispatch) return true;
+            dispatch(candidate);
+            return true;
+        }
+        // Consume Tab while a list item is already at the limit, even when no
+        // preceding sibling exists. Keep focus in the editor for that item.
+        return selectionNestingDepth(state) >= MAX_NESTING_DEPTH &&
+            selectionInsideListItem(state.selection);
+    };
 }

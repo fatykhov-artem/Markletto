@@ -27,6 +27,10 @@ CODE_ALIASES = {
 }
 COLLAPSED_CODE_LINES = 6
 EMPTY_LINE_MARKER = "\u200b"
+# Enough capacity for 100 nested lists plus inline tokens, while retaining a
+# bounded resource limit. The editor clamps new content to 10 levels; existing
+# documents and the ten allowed levels must still render without truncation.
+MARKDOWN_MAX_NESTING = 256
 
 
 def normalize_code_language(value: str | None) -> str:
@@ -99,11 +103,19 @@ def render_code_block(renderer, tokens, idx, options, env):
     return "".join(parts)
 
 
-_parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
-_image_parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
-_description_parser = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
+_parser = MarkdownIt(
+    "commonmark", {"html": False, "maxNesting": MARKDOWN_MAX_NESTING}
+).enable(["table", "strikethrough"])
+_image_parser = MarkdownIt(
+    "commonmark", {"html": False, "maxNesting": MARKDOWN_MAX_NESTING}
+).enable(["table", "strikethrough"])
+_description_parser = MarkdownIt(
+    "commonmark", {"html": True, "maxNesting": MARKDOWN_MAX_NESTING}
+).enable(["table", "strikethrough"])
 _highlighted_parser = (
-    MarkdownIt("commonmark", {"html": False, "highlight": highlight_fence})
+    MarkdownIt("commonmark", {
+        "html": False, "highlight": highlight_fence, "maxNesting": MARKDOWN_MAX_NESTING,
+    })
     .enable(["table", "strikethrough"])
 )
 
@@ -163,6 +175,58 @@ def render_empty_line(renderer, tokens, idx, options, env):
     return '<div class="empty-line"></div>\n'
 
 
+BLOCK_STARTS = {
+    "paragraph_open", "heading_open", "blockquote_open", "bullet_list_open",
+    "ordered_list_open", "table_open", "fence", "code_block", "hr",
+}
+
+
+def _block_gaps(state):
+    """Mirror editor_gaps: a separator plus any extra sibling blank lines."""
+    lines = state.src.split("\n")
+    result = []
+    siblings = set()
+    quotes = 0
+    for token in state.tokens:
+        if token.nesting < 0:
+            siblings.discard(token.level + 1)
+        if token.type == "blockquote_close":
+            quotes -= 1
+        if token.map and token.type in BLOCK_STARTS:
+            if token.level in siblings:
+                i = token.map[0] - 1
+                while i >= 0 and lines[i].replace(" ", "").replace("\t", "") == ">" * quotes:
+                    if i < token.map[0] - 1:
+                        result.append(Token("empty_line", "div", 0))
+                    i -= 1
+            siblings.add(token.level)
+        if token.type == "blockquote_open":
+            quotes += 1
+        result.append(token)
+    state.tokens = result
+
+
+def _flatten_nested_links(state):
+    # An angle-bracket autolink inside a link label must not break the
+    # outer anchor (HTML parsers otherwise close it before the inner one).
+    for token in state.tokens:
+        if token.type != "inline" or not token.children:
+            continue
+        depth = 0
+        children = []
+        for child in token.children:
+            if child.type == "link_open":
+                depth += 1
+                if depth > 1:
+                    continue
+            elif child.type == "link_close":
+                depth -= 1
+                if depth:
+                    continue
+            children.append(child)
+        token.children = children
+
+
 def _empty_line_rule(state):
     tokens = state.tokens
     index = 0
@@ -185,6 +249,8 @@ def _empty_line_rule(state):
 
 
 for _figure_parser in (_parser, _highlighted_parser):
+    _figure_parser.core.ruler.after("block", "block_gaps", _block_gaps)
+    _figure_parser.core.ruler.after("inline", "flatten_nested_links", _flatten_nested_links)
     _figure_parser.core.ruler.after("inline", "image_figures", _image_figure_rule)
     _figure_parser.core.ruler.after("inline", "empty_lines", _empty_line_rule)
     _figure_parser.add_render_rule("image_figure_open", render_image_figure_open)
@@ -312,12 +378,15 @@ def render_table_cell_open(renderer, tokens, idx, options, env):
     return renderer.renderToken(tokens, idx, options, env)
 
 
-# Insert scroll containers and validated table metadata only in published articles.
-_highlighted_parser.add_render_rule("table_open", render_table_open)
-_highlighted_parser.add_render_rule("table_close", render_table_close)
-_highlighted_parser.add_render_rule("tr_open", render_table_row_open)
-_highlighted_parser.add_render_rule("th_open", render_table_cell_open)
-_highlighted_parser.add_render_rule("td_open", render_table_cell_open)
+# Alignment styles are scoped to .table-scroll. Only the published renderer
+# receives color metadata, but both surfaces need the same table structure.
+for _table_parser in (_parser, _highlighted_parser):
+    _table_parser.add_render_rule("table_open", render_table_open)
+    _table_parser.add_render_rule("table_close", render_table_close)
+    _table_parser.add_render_rule("tr_open", render_table_row_open)
+    _table_parser.add_render_rule("th_open", render_table_cell_open)
+    _table_parser.add_render_rule("td_open", render_table_cell_open)
+
 _highlighted_parser.add_render_rule("fence", render_code_block)
 _highlighted_parser.add_render_rule("code_block", render_code_block)
 

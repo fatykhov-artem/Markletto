@@ -43,7 +43,7 @@ const nodes = commonmark.spec.nodes
     .update("heading", {...commonmark.spec.nodes.get("heading"), content: "inline*"})
     .update("code_block", {
         ...codeBlock,
-        attrs: {...codeBlock.attrs, collapse: {default: true}},
+        attrs: {...codeBlock.attrs, collapse: {default: true}, blankLine: {default: false}},
     })
     .update("horizontal_rule", {
         ...commonmark.spec.nodes.get("horizontal_rule"),
@@ -64,6 +64,13 @@ const nodes = commonmark.spec.nodes
                 ["span", {class: "image-placeholder"}, "Add image"]],
         },
         soft_break: {inline: true, group: "inline", selectable: false, toDOM: () => ["span", " "]},
+        // A mark cannot attach to zero characters. Keep its destination
+        // through edits with a zero-width inline leaf, not a text sentinel.
+        empty_link: {
+            inline: true, group: "inline", selectable: false,
+            attrs: commonmark.spec.marks.get("link").attrs,
+            toDOM: () => ["span"],
+        },
         table: {
             group: "block", content: "table_row+", atom: true, isolating: true,
             attrs: {fills: {default: null}},
@@ -75,7 +82,7 @@ const nodes = commonmark.spec.nodes
     });
 
 const marks = commonmark.spec.marks
-    .update("link", {
+    .addToStart("link", {
         ...commonmark.spec.marks.get("link"),
         toDOM: ({attrs}) => ["a", {href: safeLink(attrs.href), title: attrs.title, rel: "noopener noreferrer"}, 0],
     })
@@ -84,7 +91,11 @@ const marks = commonmark.spec.marks
     .addBefore("code", "literal", {inclusive: false, toDOM: () => ["span", 0]});
 
 export const schema = new Schema({nodes, marks});
-export const markdownIt = new MarkdownIt("commonmark", {html: false}).enable(["table", "strikethrough"]);
+// 256 covers 100 nested lists/items while still bounding parser recursion.
+// Paste clamps the parsed editor tree to MAX_NESTING_DEPTH separately.
+export const MARKDOWN_MAX_NESTING = 256;
+export const markdownIt = new MarkdownIt("commonmark", {html: false, maxNesting: MARKDOWN_MAX_NESTING})
+    .enable(["table", "strikethrough"]);
 function underlineRule(state, silent) {
     const src = state.src;
     const start = state.pos;
@@ -137,10 +148,85 @@ markdownIt.core.ruler.after("text_join", "editor_line_separator", state => {
         });
     }
 });
-const parser = new MarkdownParser(schema, markdownIt, {
+// ProseMirror stores a set, not a stack, of marks. Closing a redundant
+// nested mark must not remove the outer one. A link label owns its URL.
+function editorMarks(children) {
+    const depth = new Map();
+    const result = [];
+    for (const token of children) {
+        const n = depth.get(token.tag) || 0;
+        if (token.nesting) {
+            depth.set(token.tag, n + token.nesting);
+            if (token.nesting > 0 ? n > 0 : n > 1) continue;
+        }
+        if (token.type === "link_close" && result.at(-1)?.type === "link_open") {
+            const open = result.pop();
+            result.push({type: "empty_link", attrs: {href: open.attrGet("href"), title: open.attrGet("title")}});
+            continue;
+        }
+        result.push(token);
+    }
+    return result;
+}
+
+const blockStarts = new Set(["paragraph_open", "heading_open", "blockquote_open",
+    "bullet_list_open", "ordered_list_open", "table_open", "fence", "code_block", "hr"]);
+
+markdownIt.core.ruler.after("block", "editor_gaps", state => {
+    if (!state.env?.editorDocument) return;
+    const lines = state.src.split("\n");
+    const result = [];
+    const siblings = new Set();
+    let quotes = 0;
+    for (const token of state.tokens) {
+        if (token.nesting < 0) siblings.delete(token.level + 1);
+        if (token.type === "blockquote_close") quotes--;
+        if (token.map && blockStarts.has(token.type)) {
+            if (siblings.has(token.level)) {
+                // One blank line is a separator. Only count additional lines
+                // between siblings, never lines inside a fence or a table.
+                let i = token.map[0] - 1;
+                while (i >= 0 && lines[i].replace(/[ \t]/g, "") === ">".repeat(quotes)) {
+                    if (i < token.map[0] - 1) result.push(new state.Token("empty_line", "p", 0));
+                    i--;
+                }
+            }
+            siblings.add(token.level);
+        }
+        if (token.type === "blockquote_open") quotes++;
+        result.push(token);
+    }
+    state.tokens = result;
+});
+
+// A list may start with a heading, quote or empty item. Only a direct
+// paragraph carries markdown-it's tight/loose flag.
+function listTight(token, tokens, index) {
+    for (let i = index + 1; i < tokens.length && tokens[i].level > token.level; i++) {
+        const child = tokens[i];
+        if (child.level === token.level + 2 && child.type === "paragraph_open") return child.hidden;
+    }
+    return false;
+}
+
+const parser = new MarkdownParser(schema, {
+    parse(source) {
+        const tokens = markdownIt.parse(source, {editorDocument: true});
+        for (const token of tokens) {
+            if (token.type === "inline") token.children = editorMarks(token.children);
+        }
+        return tokens;
+    },
+}, {
     ...defaultMarkdownParser.tokens,
+    empty_line: {node: "paragraph"},
+    empty_link: {node: "empty_link", getAttrs: token => token.attrs},
+    fence: {...defaultMarkdownParser.tokens.fence, getAttrs: token => ({
+        params: token.info || "", blankLine: token.content === "\n",
+    })},
+    bullet_list: {block: "bullet_list", getAttrs: (...args) => ({tight: listTight(...args)})},
     ordered_list: {block: "ordered_list", getAttrs: (token, tokens, i) => ({
-        ...defaultMarkdownParser.tokens.ordered_list.getAttrs(token, tokens, i),
+        tight: listTight(token, tokens, i),
         order: Number(token.attrGet("start") ?? 1),
     })},
     s: {mark: "strike"},
@@ -164,7 +250,7 @@ const parser = new MarkdownParser(schema, markdownIt, {
 export function parseInlineContent(value) {
     const source = String(value ?? "").replace(/\r?\n|\r/g, " ");
     const tokens = markdownIt.parseInline(source, {});
-    const children = tokens[0]?.children || [];
+    const children = editorMarks(tokens[0]?.children || []);
     const parts = [];
     let marks = Mark.none;
     const addText = (text, extra = []) => {
@@ -189,7 +275,10 @@ export function parseInlineContent(value) {
                 addText(" ");
                 break;
             case "hardbreak":
-                parts.push(schema.nodes.hard_break.create());
+                parts.push(schema.nodes.hard_break.create(null, null, marks));
+                break;
+            case "empty_link":
+                parts.push(schema.nodes.empty_link.create(token.attrs, null, marks));
                 break;
             case "code_inline":
                 addText(token.content, [schema.marks.code.create()]);
@@ -203,8 +292,9 @@ export function parseInlineContent(value) {
             case "u_open": addMark(schema.marks.underline.create()); break;
             case "u_close": removeMark("underline"); break;
             case "link_open": {
-                const href = safeLink(token.attrGet("href") || "");
-                const link = href ? schema.marks.link.create({href, title: token.attrGet("title")}) : null;
+                const href = token.attrGet("href");
+                const link = href === "" || safeLink(href)
+                    ? schema.marks.link.create({href, title: token.attrGet("title")}) : null;
                 links.push(link);
                 addMark(link);
                 break;
@@ -253,8 +343,10 @@ export function parseInlineContent(value) {
 
 const baseNodes = defaultMarkdownSerializer.nodes;
 const baseMarks = defaultMarkdownSerializer.marks;
-const textOptions = {escapeExtraCharacters: /[<>&=)|]/g};
-const cellTextOptions = {escapeExtraCharacters: /[<>&=)]/g};
+// Our hard_break handler can emit a controlled inline break at a mark
+// boundary. Don't let ProseMirror strip closing marks before it runs.
+const textOptions = {escapeExtraCharacters: /[<>&=)|]/g, hardBreakNodeName: ""};
+const cellTextOptions = {...textOptions, escapeExtraCharacters: /[<>&=)]/g};
 const dest = value => `<${value.replace(/&/g, "&amp;").replace(/[<>\\]/g, "\\$&")}>`;
 const encodeBreaks = value => value.replace(/[\r\n]/g, char => `&#${char.charCodeAt(0)};`);
 const title = value => value == null ? "" :
@@ -267,6 +359,9 @@ function renderList(state, node, parent, index, markers, start) {
     const alternate = previous?.parent === parent && previous.index === index - 1 &&
         previous.type === node.type && !previous.alternate;
     const marker = markers[alternate ? 1 : 0];
+    // Alternating markers already separate lists. The upstream extra blank
+    // line would otherwise become an intentional empty paragraph.
+    if (state.closed?.type === node.type) state.flushClose();
     // Only the first item sets the starting number. Saturate later markers
     // rather than exceeding CommonMark's nine-digit limit.
     const lastNumber = start === null ? 0 : Math.min(start + node.childCount - 1, 999_999_999);
@@ -337,8 +432,36 @@ function emDelimiter(parent, index) {
 
 const serializer = new MarkdownSerializer({
     ...baseNodes,
+    heading(state, node) {
+        if (node.attrs.level <= 2 && node.content.content.some(child => child.type === schema.nodes.soft_break)) {
+            state.renderInline(node);
+            state.write("\n");
+            state.write(node.attrs.level === 1 ? "===" : "---");
+            state.closeBlock(node);
+        } else {
+            baseNodes.heading(state, node);
+        }
+    },
+    list_item(state, node, list) {
+        node.forEach((child, _, index) => {
+            if (index && list.attrs.tight) {
+                const previous = node.child(index - 1);
+                if (child.type !== schema.nodes.paragraph ||
+                    previous.type === schema.nodes.heading || previous.type === schema.nodes.horizontal_rule ||
+                    previous.type === schema.nodes.code_block) state.flushClose(1);
+            }
+            state.render(child, node, index);
+        });
+    },
+    horizontal_rule(state, node, parent) {
+        // Dashes after text form a Setext heading; stars can merge with
+        // the bullet itself. Underscores are unambiguous in either case.
+        if (parent.type !== schema.nodes.list_item) return baseNodes.horizontal_rule(state, node);
+        state.write("___");
+        state.closeBlock(node);
+    },
     paragraph(state, node, parent) {
-        if (!node.childCount && parent.type === schema.nodes.doc) {
+        if (!node.childCount && (parent.type === schema.nodes.doc || parent.childCount > 1)) {
             state.write(EMPTY_LINE_MARKER);
             state.closeBlock(node);
             return;
@@ -349,26 +472,38 @@ const serializer = new MarkdownSerializer({
     ordered_list: (state, node, parent, index) => renderList(state, node, parent, index, ".)", node.attrs.order),
     text(state, node, parent, index) {
         const preceding = parent.maybeChild(index - 1);
-        if (!preceding || ["soft_break", "hard_break"].includes(preceding.type.name)) {
-            // Markdown-it considers block markers after hard and soft line breaks
-            // too; the upstream serializer only escapes the first line of a block.
-            const prefix = /^[ \t]*/.exec(node.text)[0];
-            state.text(prefix.replace(/ /g, "&#32;").replace(/\t/g, "&#9;") +
-                state.esc(node.text.slice(prefix.length), true), false);
-        } else {
-            baseNodes.text(state, node, parent, index);
+        const start = !preceding || ["soft_break", "hard_break"].includes(preceding.type.name);
+        const prefix = start ? /^[ \t]*/.exec(node.text)[0] : "";
+        const text = node.text.slice(prefix.length);
+        // The upstream BOL rule misses empty list items and replaces a tab
+        // after an ordered marker with a space. '>' is already escaped.
+        const marker = start && /^(?:\+|\d{1,9}\.)(?=[ \t]|$)/.test(text);
+        let escaped = state.esc(text, start && !marker && !text.startsWith(">"));
+        if (marker) escaped = escaped.replace(/^(\d*)([+.])/, "$1\\$2");
+        // Empty links are inline nodes, not marks, so processInline cannot
+        // guard a preceding literal bang against becoming image syntax.
+        if (parent.maybeChild(index + 1)?.type === schema.nodes.empty_link) {
+            escaped = escaped.replace(/!$/, "\\!");
         }
+        if (parent.type === schema.nodes.heading && index === parent.childCount - 1) {
+            escaped = escaped.replace(/(^|[ \t])(#+)$/, "$1\\$2");
+        }
+        state.text(prefix.replace(/ /g, "&#32;").replace(/\t/g, "&#9;") + encodeBreaks(escaped), false);
     },
     soft_break: state => state.write("\n"),
+    empty_link(state, {attrs}) {
+        state.write(`[](${dest(attrs.href)}${title(attrs.title)})`);
+    },
     hard_break(state, node, parent, index) {
-        if (parent.type === schema.nodes.table_cell || parent.type === schema.nodes.table_header) {
-            // GFM table rows cannot contain physical Markdown newlines.
+        const next = parent.maybeChild(index + 1);
+        if (parent.type === schema.nodes.table_cell || parent.type === schema.nodes.table_header ||
+            node.marks.some(mark => !next || !mark.isInSet(next.marks))) {
+            // A physical newline would split a GFM row or precede a closing delimiter.
             state.write("<br>");
             return;
         }
         // A Markdown newline would terminate an ATX heading (or a paragraph at
         // EOF). Unicode line separators keep these breaks inside the same block.
-        const next = parent.maybeChild(index + 1);
         if (parent.type.name === "heading" || !next || next.type === node.type) {
             // Entities survive Markdown-it's trimming at block boundaries.
             state.write("&#8232;");
@@ -380,12 +515,20 @@ const serializer = new MarkdownSerializer({
         state.write(`![${encodeBreaks(state.esc(attrs.alt || ""))}](${dest(attrs.src)}${title(attrs.title)})`);
     },
     code_block(state, node) {
+        if (!node.content.size && !node.attrs.blankLine) {
+            const fence = node.attrs.params.includes("`") ? "~~~" : "```";
+            state.write(`${fence}${node.attrs.params}\n`);
+            state.write(fence);
+            state.closeBlock(node);
+            return;
+        }
         if (!node.attrs.params.includes("`")) return baseNodes.code_block(state, node);
         const length = Math.max(3, ...[...node.textContent.matchAll(/~{3,}/g)].map(m => m[0].length + 1));
         const fence = "~".repeat(length);
         state.write(`${fence}${node.attrs.params}\n`);
         state.text(node.textContent, false);
-        state.write(`\n${fence}`);
+        state.write("\n");
+        state.write(fence);
         state.closeBlock(node);
     },
     table(state, table) {
@@ -416,7 +559,7 @@ const serializer = new MarkdownSerializer({
     literal: {open: "", close: "", mixable: true},
     strike: {open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true},
     underline: {open: "<u>", close: "</u>", mixable: true, expelEnclosingWhitespace: true},
-    link: {open: "[", close: (_, {attrs}) => `](${dest(attrs.href)}${title(attrs.title)})`},
+    link: {open: "[", close: (_, {attrs}) => `](${dest(attrs.href)}${title(attrs.title)})`, mixable: true},
     code: {
         open: (_, _mark, parent, index) => codeDelimiter(parent.child(index).text || "", true),
         close: (_, _mark, parent, index) => codeDelimiter(parent.child(index - 1).text || "", false),
@@ -451,27 +594,32 @@ function restoreEmptyParagraphs(node) {
     return current;
 }
 
-export const parseMarkdown = source => restoreEmptyParagraphs(parser.parse(source));
 const emptyParagraph = node => node.type === schema.nodes.paragraph && !node.childCount;
+
+export function parseMarkdown(source) {
+    const parsed = parser.parse(source);
+    const doc = restoreEmptyParagraphs(parsed);
+    // A final stored marker is real content, not the editor's continuation.
+    if (emptyParagraph(doc.lastChild) && !emptyParagraph(parsed.lastChild)) {
+        return doc.copy(doc.content.append(Fragment.from(schema.nodes.paragraph.create())));
+    }
+    return doc;
+}
 
 function canonicalDisplay(node) {
     if (node.isText) return node;
     const children = [];
     node.forEach(child => children.push(canonicalDisplay(child)));
-    const attrs = node.type === schema.nodes.code_block ? {...node.attrs, collapse: true}
+    const attrs = node.type === schema.nodes.code_block ? {...node.attrs, collapse: true,
+        blankLine: !node.content.size && node.attrs.blankLine}
         : node.type === schema.nodes.table ? {...node.attrs, fills: null} : node.attrs;
     return node.type.create(attrs, Fragment.fromArray(children), node.marks);
 }
 
 function persistable(doc) {
-    // Keep intentional empty paragraphs between blocks, but never persist the
-    // trailing continuation placeholder(s) or temporary image slots.
-    let end = doc.childCount;
-    while (end > 0) {
-        const block = doc.child(end - 1);
-        if (block.type === schema.nodes.image_placeholder || emptyParagraph(block)) end -= 1;
-        else break;
-    }
+    // Only the final paragraph belongs to continuationPlugin. Earlier empty
+    // paragraphs, including those entered at the end, are user content.
+    const end = doc.childCount - (emptyParagraph(doc.lastChild) ? 1 : 0);
     const blocks = [];
     for (let index = 0; index < end; index += 1) {
         const block = doc.child(index);
@@ -481,7 +629,7 @@ function persistable(doc) {
 }
 
 function roundTripPreserves(content, markdown) {
-    const target = canonicalDisplay(persistable(content));
+    const target = canonicalDisplay(content);
     const reopened = canonicalDisplay(persistable(parseMarkdown(markdown)));
     return canonicalMarks(target).eq(canonicalMarks(reopened));
 }

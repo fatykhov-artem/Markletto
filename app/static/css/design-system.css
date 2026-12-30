@@ -199,6 +199,26 @@ html { scrollbar-gutter: stable; }
   background: var(--muted);
 }
 .mk-ui :is(.article-body,.markdown-content) ol { list-style: decimal; }
+.mk-ui :is(.article-body,.markdown-content) :is(blockquote,ul,ol) {
+  max-width: 100%;
+  min-width: 0;
+}
+/* Preserve levels 1-10; legacy deeper containers stop adding indentation. */
+.mk-ui :is(.article-body,.markdown-content) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) {
+  padding: 0;
+}
+.mk-ui :is(.article-body,.markdown-content) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol):is(blockquote) {
+  border-left-width: 0;
+}
+.mk-ui :is(.article-body,.markdown-content) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol):is(ul,ol) {
+  list-style-position: inside;
+}
+.mk-ui :is(.article-body,.markdown-content) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol):is(ul) {
+  list-style-type: disc;
+}
+.mk-ui :is(.article-body,.markdown-content) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol) :is(blockquote,ul,ol):is(ul) > li::before {
+  display: none;
+}
 .mk-ui :is(.article-body,.markdown-content) img { max-width: 100%; height: auto; }
 .mk-ui :is(.article-body,.markdown-content) hr { height: 1px; border: 0; background: var(--muted); }
 .mk-ui :is(.article-body,.markdown-content) pre {

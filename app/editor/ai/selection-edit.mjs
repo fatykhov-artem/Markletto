@@ -2,6 +2,7 @@ import {Fragment, Slice} from "prosemirror-model";
 import {Plugin, PluginKey, Selection, TextSelection} from "prosemirror-state";
 import {Decoration, DecorationSet} from "prosemirror-view";
 import {markdownPreservesDocument, parseMarkdown, serializeMarkdown} from "../markdown.mjs";
+import {clampNesting, nestingTransactionAllowed} from "../nesting.mjs";
 import {dispatchBlockChange} from "../blocks.mjs";
 import {mountPromptPanel} from "./prompt-panel.mjs";
 import {contextMessages} from "./context.mjs";
@@ -167,7 +168,7 @@ function unwrapMarkdownFence(output) {
 
 function parseResult(output) {
     if (typeof output !== "string" || !output.trim()) return null;
-    const parsed = parseMarkdown(output);
+    const parsed = clampNesting(parseMarkdown(output));
     let hasMedia = false;
     parsed.descendants(node => {
         if (node.type.name === "image") hasMedia = true;
@@ -185,6 +186,7 @@ function checkedReplace(state, from, to, slice) {
         const tr = state.tr.replace(from, to, slice);
         const [step] = tr.steps;
         return tr.doc.eq(exact) && markdownPreservesDocument(tr.doc) &&
+            nestingTransactionAllowed(state.doc, tr.doc) &&
             tr.steps.length === 1 && step.from === from && step.to === to && step.slice?.eq(slice) ? tr : null;
     } catch { return null; }
 }
