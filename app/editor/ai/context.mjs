@@ -65,6 +65,13 @@ export function planContext(window, {mode}, {baseline, total, selected}) {
 }
 
 export const contextMessages = {
+    session: "Could not confirm your editing session. Reload the page and try again.",
+    rate: "Too many AI requests. Try again later.",
+    budget: "The daily AI budget has been reached.",
+    timeout: "The AI request timed out. Try a shorter request.",
+    unavailable: "The server model is unavailable. Try again later.",
+    credentials: "The server cannot authenticate with the AI provider. Contact the site owner.",
+    funds: "The AI provider balance is insufficient. Contact the site owner.",
     selection: "The selected text is too long for this AI model. Please select a smaller fragment.",
     instruction: "Your instruction exceeds the available context.",
     length: "The model reached its response limit. Try a shorter request.",

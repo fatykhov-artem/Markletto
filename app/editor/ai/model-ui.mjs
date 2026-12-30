@@ -3,7 +3,7 @@ import {getModelCacheStatus, hasCachedModel} from "./model-cache.mjs";
 import {createModelService, ModelCompatibilityError} from "./model-service.mjs";
 import {connectWorker} from "./worker-client.mjs";
 
-let localAI = null;
+import {createServerService} from "./server-service.mjs";
 
 export function aiButtonState(state) {
     if (!state) return "idle";
@@ -42,9 +42,24 @@ export function mountLocalAI(page) {
     const askPanel = page.getElementById("ask-ai");
     if (!openButton || !askPanel) return;
     const win = page.defaultView;
+    const localAI = askPanel.dataset.aiMode === "server"
+        ? createServerService(win, askPanel.dataset.modelName)
+        : browserService(win, askPanel);
+    localAI.subscribe(state => {
+        openButton.dataset.aiState = aiButtonState(state);
+    });
+    openButton.disabled = false;
+    openButton.addEventListener("click", () => {
+        if (typeof localAI.togglePanel === "function") localAI.togglePanel();
+        else localAI.openPanel?.();
+    });
+    return localAI;
+}
+
+function browserService(win, askPanel) {
     let storage;
     try { storage = win.localStorage; } catch { /* Allow restricted storage mode. */ }
-    localAI = createModelService({
+    return createModelService({
         models, storage,
         checkCompatibility: model => assertWebGPU(win, model),
         checkCache: id => hasCachedModel(win.caches, id),
@@ -56,15 +71,4 @@ export function mountLocalAI(page) {
         createRuntime: onFatal => connectWorker(new win.Worker(askPanel.dataset.workerUrl, {type: "module"}), onFatal),
     });
 
-    localAI.subscribe(state => {
-        openButton.dataset.aiState = aiButtonState(state);
-    });
-
-    const togglePanel = () => {
-        if (typeof localAI.togglePanel === "function") localAI.togglePanel();
-        else if (typeof localAI.openPanel === "function") localAI.openPanel();
-    };
-    openButton.disabled = false;
-    openButton.addEventListener("click", togglePanel);
-    return localAI;
 }

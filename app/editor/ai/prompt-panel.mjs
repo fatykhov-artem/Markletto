@@ -38,7 +38,7 @@ export function describeModelState(state, {downloadObserved = false} = {}) {
     };
     const preferred = state.ready ? (state.active || state.selected) : (state.selected || state.active);
     const model = orderedModels.find(item => item.id === preferred);
-    const name = model?.name || preferred || "No model selected";
+    const name = state.server ? preferred : model?.name || preferred || "No model selected";
     if (state.ready) return {
         visual: "ready", name, status: "ready", statusText: "", notice: "",
         progress: null, indeterminate: false, error: false,
@@ -504,7 +504,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
         return button;
     }
 
-    const pickerOptions = orderedModels.map((model, index) => {
+    const pickerOptions = (service?.state?.server ? [] : orderedModels).map((model, index) => {
         const row = page.createElement("div");
         row.className = "ai-model-row";
         row.dataset.downloaded = "false";
@@ -777,6 +777,7 @@ export function mountPromptPanel(panel, {service, onSubmit, onStop, onClose, onI
     }
 
     async function refreshStorage({retries = 0} = {}) {
+        if (service?.state?.server) return;
         const request = ++storageRequest;
         let result = null;
         for (let attempt = 0; attempt <= retries; attempt++) {

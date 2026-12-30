@@ -33,11 +33,11 @@ docker compose up -d
 ```
 
 `compose.yaml` uses the published release image
-`ghcr.io/fatykhov-artem/markletto:0.0.1`. Override the version or owner if you
+`ghcr.io/fatykhov-artem/markletto:0.0.2`. Override the version or owner if you
 use another registry or fork:
 
 ```sh
-MARKLETTO_IMAGE_OWNER=my-org MARKLETTO_VERSION=0.0.1 docker compose up -d
+MARKLETTO_IMAGE_OWNER=my-org MARKLETTO_VERSION=0.0.2 docker compose up -d
 ```
 
 The default port is `8000`. To use another local port:
@@ -132,7 +132,7 @@ names. Plain HTTP local mode is deliberately not bound to a LAN address.
 - Optional local settings can be placed in `.env` next to `compose.yaml`
   (`MARKLETTO_HTTP_PORT`, `MARKLETTO_IMAGE_OWNER`, `MARKLETTO_VERSION`,
   `AI_ENABLED`, theme and limit variables).
-- `AI_ENABLED=false` hides AI editing controls and disables the AI worker.
+- `MARKLETTO_AI_MODE=disabled` hides AI controls. For server inference, see [AI configuration](server-ai.md).
 - Local AI models are downloaded by the browser only after the user selects
   one; no model is included in the image or downloaded at startup.
 - If port `8000` is in use, change `MARKLETTO_HTTP_PORT`; keep the URL in sync

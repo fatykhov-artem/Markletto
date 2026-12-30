@@ -4,6 +4,7 @@ import {redo, undo} from "prosemirror-history";
 import {createImagePlaceholder, dispatchBlockChange} from "./blocks.mjs";
 import {createProgressAnimator} from "./ai/progress.mjs";
 import {safeImage} from "./markdown.mjs";
+import {ensureAuthorSession} from "./author-session.mjs";
 import {
     DEFER_HISTORY_CLOSE, IMAGE_CAPTION_META, IMAGE_HISTORY_META, historyBoundary, historyShortcut,
 } from "./undo-history.mjs";
@@ -148,35 +149,6 @@ export function uploadErrorMessage(error) {
         return "Could not confirm your editing session. Reload the page and try again.";
     }
     return DEFAULT_ERROR;
-}
-
-async function ensureAuthorSession(win) {
-    const fetchFn = typeof win.fetch === "function" ? win.fetch.bind(win) : globalThis.fetch;
-    if (typeof fetchFn !== "function") {
-        const error = new Error("session");
-        error.code = "session";
-        throw error;
-    }
-    let response;
-    try {
-        response = await fetchFn("/author", {
-            method: "POST",
-            mode: "same-origin",
-            redirect: "error",
-            credentials: "same-origin",
-            headers: {"X-Markletto-Intent": "author-write"},
-        });
-    } catch {
-        const error = new Error("session");
-        error.code = "session";
-        throw error;
-    }
-    if (response?.status !== 204) {
-        const error = new Error("session");
-        error.code = "session";
-        error.status = response?.status;
-        throw error;
-    }
 }
 
 function beginImageUpload({win, uploadUrl, file, onPercent}) {

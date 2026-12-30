@@ -62,7 +62,7 @@ def migrated_database(test_database):
         with engine.begin() as connection:
             connection.execute(text(
                 "TRUNCATE TABLE article_images, article_permissions, media_images, "
-                "articles, browser_sessions, authors, rate_limit_buckets CASCADE"
+                "articles, browser_sessions, authors, rate_limit_buckets, ai_daily, ai_slots CASCADE"
             ))
     finally:
         engine.dispose()

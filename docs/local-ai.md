@@ -4,6 +4,9 @@
 
 ## Local AI with WebLLM
 
+This page describes the default `webllm` mode only. [Server AI](server-ai.md)
+can send context, including conversation history, to an external provider.
+
 The **AI** button in the bottom dock opens the unified Ask AI panel. AI is optional: the editor, publishing, images, code blocks, themes, and public reading work without it. No model is downloaded on page load or startup.
 
 - When no model is ready, choose a model from the embedded catalog and click **Install** (or **Use model** if it is already cached). Model files come from pinned Hugging Face/GitHub URLs and are stored in the browser's Cache Storage by WebLLM.

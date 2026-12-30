@@ -102,6 +102,9 @@ class SharedRateLimiter:
         rate, capacity = self._rule(category)
         key = f"{category}:{key_suffix}"
         engine = self.engine
+        if category == "ai":
+            # Never grant a process-local fallback for metered requests.
+            return self._consume_db(engine, key, rate, capacity)
         if engine is not None and time.monotonic() >= self._db_failed_until:
             try:
                 allowed, retry = self._consume_db(engine, key, rate, capacity)

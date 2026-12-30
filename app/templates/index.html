@@ -93,7 +93,7 @@
             </button>
             <span class="nav-divider" aria-hidden="true"></span>
             <button type="button" id="editor-ai" class="nav-icon ai-toggle"
-                    data-ai-state="{{ 'idle' if editor_ai_enabled else 'disabled' }}" disabled
+                    data-ai-state="{{ 'idle' if editor_ai_enabled else 'disabled' }}" disabled{% if not editor_ai_enabled %} hidden{% endif %}
                     aria-label="Ask AI" title="Ask AI"{% if editor_ai_enabled %}
                     aria-haspopup="dialog" aria-controls="ask-ai" aria-expanded="false"{% endif %}>
                 <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
@@ -392,7 +392,9 @@
     </svg>
     <div id="ai-backdrop" class="ai-backdrop" data-prompt-backdrop hidden></div>
     <section id="ask-ai" class="ask-ai" role="dialog" aria-label="AI writing assistant" data-state="empty"
-             data-worker-url="{{ url_for('ai_worker').path }}" tabindex="-1" hidden>
+             data-ai-mode="{{ editor_ai_mode }}"
+             {% if editor_ai_mode == "server" %}data-model-name="{{ editor_ai_model_name }}"
+             {% else %}data-worker-url="{{ url_for('ai_worker').path }}"{% endif %} tabindex="-1" hidden>
         <div id="resize-handle" class="ai-resize-handle" role="separator" aria-orientation="horizontal"
              aria-label="Resize AI panel" title="Drag to resize" tabindex="0"><span aria-hidden="true"></span></div>
         <header class="ai-header">
@@ -429,6 +431,7 @@ Let's create something worth reading! ✨</p>
         <div class="ai-notice" id="notice" role="status" hidden>
             <p id="notice-text"></p>
         </div>
+        {% if editor_ai_mode == "webllm" %}
         <section class="ai-lifecycle" id="lifecycle" hidden aria-live="polite">
             <div class="lifecycle-card">
                 <div class="lifecycle-top">
@@ -466,12 +469,17 @@ Let's create something worth reading! ✨</p>
                 <button class="control primary ai-install" id="install" type="button" disabled>Install</button>
             </div>
         </section>
+        {% endif %}
         <footer id="chat-footer" class="chat-footer">
             <div class="composer-toolbar" id="model-label" data-status="idle">
+                {% if editor_ai_mode == "server" %}
+                <span class="model-chip"><span class="status-dot"></span><span id="model-name">{{ editor_ai_model_name }}</span></span>
+                {% else %}
                 <button type="button" id="change-model" class="model-chip" aria-label="Change model">
                     <span class="status-dot"></span><span id="model-name"></span>
                     <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-down"/></svg>
                 </button>
+                {% endif %}
                 <span id="generating-label" class="generating-label" role="status" hidden>Generating…</span>
             </div>
             <form class="ai-composer" id="composer">
@@ -483,6 +491,7 @@ Let's create something worth reading! ✨</p>
             </form>
         </footer>
     </section>
+    {% if editor_ai_mode == "webllm" %}
     <template id="model-delete-button">
         <button class="icon-button ai-model-trash" type="button" title="Delete model" aria-label="Delete model">
             <svg class="ai-trash-glyph" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -490,12 +499,14 @@ Let's create something worth reading! ✨</p>
             </svg>
         </button>
     </template>
+    {% endif %}
     <template id="message-copy-button">
         <button class="icon-button message-copy" type="button" title="Copy" aria-label="Copy response">
             <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#ai-i-copy"/></svg>
             <span class="copy-label" hidden>Copied</span>
         </button>
     </template>
+    {% if editor_ai_mode == "webllm" %}
     <dialog id="delete-confirm" class="delete-dialog ai-delete-dialog" aria-labelledby="delete-title">
         <div class="delete-heading"><h2 id="delete-title">Delete downloaded model?</h2></div>
         <p id="delete-description"></p>
@@ -504,6 +515,7 @@ Let's create something worth reading! ✨</p>
             <button type="submit" class="control danger ai-install ai-delete-confirm" value="delete">Delete</button>
         </form>
     </dialog>
+    {% endif %}
     {% endif %}
 </main>
 {% endblock %}

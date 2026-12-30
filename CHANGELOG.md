@@ -4,6 +4,10 @@ All notable changes to Markletto are documented in this file.
 
 ## [Unreleased]
 
+## [0.0.2]
+
+- Configurable AI modes, consent before server inference, OpenAI-compatible Chat Completions, shared generation limits and PostgreSQL daily spending reservations. See [server AI](docs/server-ai.md) before enabling paid inference.
+
 ## [0.0.1] - 2026-12-20
 
 First public MVP release.

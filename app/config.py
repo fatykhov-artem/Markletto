@@ -1,3 +1,4 @@
+from decimal import Decimal
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Literal
@@ -20,6 +21,7 @@ API_DOCS_ENABLED = False
 RATE_LIMIT_WRITE_PER_MINUTE = 30
 RATE_LIMIT_UPLOAD_PER_MINUTE = 30
 RATE_LIMIT_PREVIEW_PER_MINUTE = 60
+AI_MAX_MESSAGES = 42  # system prompt, 40 history entries, current instruction
 
 
 def _validate_database_url(value: SecretStr) -> SecretStr:
@@ -112,6 +114,57 @@ class Settings(BaseSettings):
     public_origin: AnyHttpUrl = AnyHttpUrl("https://localhost:8000")
     media_dir: Path = Path("var/media")
     ai_enabled: bool = Field(default=True, validation_alias="AI_ENABLED")
+    ai_mode: Literal["disabled", "webllm", "server"] = "webllm"
+    ai_base_url: AnyHttpUrl | None = None
+    ai_api_key: SecretStr = SecretStr("")
+    ai_model: str = Field(default="", max_length=256)
+    ai_model_name: str = Field(default="", max_length=256)
+    ai_timeout_seconds: int = Field(default=90, ge=1, le=600)
+    ai_max_output_tokens: int = Field(default=1024, ge=1, le=65536)
+    ai_max_input_bytes: int = Field(default=32768, ge=1, le=1048576)
+    ai_requests_per_minute: int = Field(default=10, ge=1, le=6000)
+    ai_global_requests_per_minute: int = Field(default=30, ge=1, le=6000)
+    ai_max_concurrent: int = Field(default=2, ge=1, le=100)
+    ai_stream: bool = False
+    ai_free: bool = False
+    ai_daily_budget_usd: Decimal = Field(default=Decimal(0), ge=0, le=1000000, decimal_places=6)
+    ai_max_request_usd: Decimal = Field(default=Decimal(0), ge=0, le=1000000, decimal_places=6)
+    ai_usd_per_million_tokens: Decimal = Field(default=Decimal(0), ge=0, le=1000000, decimal_places=6)
+
+    @field_validator("ai_base_url", mode="before")
+    @classmethod
+    def validate_ai_url(cls, value):
+        if not value:
+            return None
+        url = urlsplit(str(value))
+        if not url.hostname or url.username is not None or url.query or url.fragment or "\\" in str(value):
+            raise ValueError("Use an HTTP(S) API base URL without credentials, query or fragment")
+        return value
+
+    @model_validator(mode="after")
+    def validate_ai(self) -> "Settings":
+        if not self.ai_enabled:  # Legacy kill switch.
+            self.ai_mode = "disabled"
+        self.ai_enabled = self.ai_mode != "disabled"
+        if self.ai_mode != "server":
+            return self
+        self.ai_model = self.ai_model.strip()
+        self.ai_model_name = self.ai_model_name.strip() or self.ai_model
+        if not self.ai_base_url or not self.ai_model:
+            raise ValueError("Server AI requires MARKLETTO_AI_BASE_URL and MARKLETTO_AI_MODEL")
+        if self.ai_free:
+            if (self.ai_api_key.get_secret_value() or self.ai_daily_budget_usd
+                    or self.ai_max_request_usd or self.ai_usd_per_million_tokens):
+                raise ValueError("Free mode is only for unmetered keyless servers without a budget")
+        elif not 0 < self.ai_max_request_usd <= self.ai_daily_budget_usd:
+            raise ValueError("Set positive MARKLETTO_AI_MAX_REQUEST_USD and MARKLETTO_AI_DAILY_BUDGET_USD")
+        # Reject obviously insufficient reservations. Provider-specific template
+        # overhead or fees may still require a higher operator-supplied ceiling.
+        tokens = self.ai_max_input_bytes + 32 * AI_MAX_MESSAGES + self.ai_max_output_tokens
+        if self.ai_max_request_usd * 1_000_000 < tokens * self.ai_usd_per_million_tokens:
+            raise ValueError("Increase MARKLETTO_AI_MAX_REQUEST_USD to cover the configured token rate")
+        return self
+
     default_theme: Literal["dark", "light"] = Field(default="dark", validation_alias="DEFAULT_THEME")
     theme_switcher_enabled: bool = Field(default=True, validation_alias="THEME_SWITCHER_ENABLED")
     # Existing article columns keep larger legacy values; new writes use these limits.

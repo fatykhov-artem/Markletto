@@ -24,7 +24,8 @@ be committed to Git or baked into an image.
 | `MARKLETTO_RUNTIME_CONFIG_DIR` | `/appconfig` | Directory for the runtime DSN file consumed by `app` and passed to `db-setup`. |
 | `MARKLETTO_MIGRATION_CONFIG_DIR` | `/migrateconfig` | Directory for the migration-role DSN consumed by `migrate` and `db-setup`. |
 | `MARKLETTO_HEALTHCHECK_URL` | derived | Optional explicit healthcheck URL. Must target a loopback host (`127.0.0.1`, `localhost`, `::1`); non-loopback overrides are rejected. |
-| `AI_ENABLED` | `true` | Enables AI controls and the local AI worker. `false` hides/disables AI editing controls and returns 404 for the worker; the dock AI button remains visible and disabled. |
+| `MARKLETTO_AI_MODE` | `webllm` | `webllm`, `disabled` or `server`. See [AI provider settings, privacy and budgets](server-ai.md). |
+| `AI_ENABLED` | `true` | Legacy switch. `false` overrides the mode and hides all AI controls. |
 | `DEFAULT_THEME` | `dark` | Default editor theme: `dark` or `light`. Public article pages default to dark and accept `?theme=light` independently. |
 | `THEME_SWITCHER_ENABLED` | `true` | Shows the editor theme switcher. When `false`, `DEFAULT_THEME` overrides saved editor preferences. |
 | `TITLE_MAX_LENGTH` | `100` | Maximum title length for editor and server validation (1–200). Existing longer articles are not truncated. |
@@ -56,7 +57,7 @@ reverse proxy as described in [Production deployment](production.md).
 | --- | --- | --- |
 | `MARKLETTO_REGISTRY` | `ghcr.io` | Container registry for the release image. |
 | `MARKLETTO_IMAGE_OWNER` | `fatykhov-artem` | GitHub owner/organization in the container image path. |
-| `MARKLETTO_VERSION` | `0.0.1` | Exact release image tag used by `compose.yaml` and the development build label. |
+| `MARKLETTO_VERSION` | `0.0.2` | Exact release image tag used by `compose.yaml` and the development build label. |
 | `MARKLETTO_HTTP_PORT` | `8000` | Loopback port for the local HTTP installation (`127.0.0.1:8000`). `MARKLETTO_PUBLIC_ORIGIN` follows this port. |
 | `MARKLETTO_HTTPS_PORT` | `8000` | Loopback HTTPS port for the development stack. |
 | `MARKLETTO_TLS_DIR` | `./certs` | Host directory containing `cert.pem` and `key.pem` for the development stack. |
@@ -70,7 +71,7 @@ reverse proxy as described in [Production deployment](production.md).
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MARKLETTO_IMAGE` | required | Exact release image reference, for example `ghcr.io/fatykhov-artem/markletto:0.0.1` or an image digest. Production deployments should use an exact version or digest, not `latest`/`edge`. |
+| `MARKLETTO_IMAGE` | required | Exact release image reference, for example `ghcr.io/fatykhov-artem/markletto:0.0.2` or an image digest. Production deployments should use an exact version or digest, not `latest`/`edge`. |
 | `MARKLETTO_APP_PORT` | `8001` | Loopback port published for the host reverse proxy (`127.0.0.1:8001`). |
 | `MARKLETTO_NETWORK_SUBNET` | `172.28.0.0/24` | Subnet of the edge Compose network. Keep `MARKLETTO_FORWARDED_ALLOW_IPS` synchronized with its host gateway. The database is attached only to a separate `internal: true` backend network. |
 | `MARKLETTO_FORWARDED_ALLOW_IPS` | `172.28.0.1` | Trusted host reverse-proxy address on the edge network. Uvicorn accepts `X-Forwarded-Proto`/`X-Forwarded-For` only from this peer; untrusted forwarded headers are ignored. |
@@ -90,8 +91,8 @@ reverse proxy as described in [Production deployment](production.md).
   `MARKLETTO_PUBLIC_ORIGIN`. The host reverse proxy terminates TLS and sends
   `X-Forwarded-Proto: https`; Uvicorn trusts forwarded information only from
   `MARKLETTO_FORWARDED_ALLOW_IPS`.
-- **AI enabled:** `AI_ENABLED=false` hides AI editing controls, leaves the dock
-  AI button visible but disabled, and disables the worker route (`404`).
+- **AI:** Only `webllm` serves the browser worker. Only `server` exposes
+  `POST /ai/generate`. Neither route is available in `disabled` mode.
 - **Theme:** `DEFAULT_THEME=dark|light` controls the initial editor theme;
   `THEME_SWITCHER_ENABLED=false` hides the editor switcher.
 - **Field limits:** title and author limits are passed to the editor and

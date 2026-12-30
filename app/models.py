@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    JSON, Boolean, CheckConstraint, Column, DateTime, Double, ForeignKey, Index, Integer, LargeBinary, String, Table,
+    JSON, BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Double, ForeignKey, Index, Integer, LargeBinary, String, Table,
     Text, Uuid, UniqueConstraint, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -12,6 +12,13 @@ from app.db import metadata
 
 class Base(DeclarativeBase):
     metadata = metadata
+
+
+Table("ai_daily", metadata, Column("day", Date, primary_key=True),
+      Column("micro_usd", BigInteger, nullable=False))
+Table("ai_slots", metadata, Column("id", Uuid, primary_key=True),
+      Column("started", DateTime(timezone=True), nullable=False),
+      Column("expires", DateTime(timezone=True), nullable=False))
 
 
 class Author(Base):

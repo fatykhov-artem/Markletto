@@ -19,7 +19,7 @@ Use it for short posts, blog articles, guides, notes, or any standalone page you
 - 📊 **Rich tables:** GFM tables with inline formatting, column alignment, row/column controls, desktop and mobile multi-cell selection, and fixed cell colors stored separately from Markdown.
 - 🚀 **Instant publishing:** publish a post or article at a shareable public URL without signing up.
 - ✏️ **Edit published articles:** update your article from the same browser without changing its link.
-- ✨ **Local AI assistant:** rewrite selected text, improve your writing, or generate new content using language models that run in your browser through WebLLM.
+- ✨ **AI assistant:** rewrite selected text or generate new content with WebLLM in your browser (default) or a model configured by the server owner.
 - 🖼️ **Images:** upload and add images to your articles; desktop readers can enlarge published images in a full-screen lightbox.
 - 💻 **Code blocks:** display code with syntax highlighting and copy controls.
 - 🛠️ **Editing tools:** block insertion and reordering, floating formatting controls, keyboard shortcuts, and undo/redo.
@@ -27,11 +27,11 @@ Use it for short posts, blog articles, guides, notes, or any standalone page you
 - 📱 **Responsive interface:** write and publish from desktop or mobile with light and dark themes.
 - 🐳 **Self-hosting:** run your own Markletto instance with Docker Compose and keep your database and uploaded images on your own infrastructure.
 
-AI is optional. No model is downloaded until you choose one, and AI inference runs locally in the browser. Writing and publishing work without AI.
+AI is optional. By default, no model is downloaded until you choose one. Owners can [disable AI or configure server inference](docs/server-ai.md). In server mode, text may go to an external provider after confirmation. Writing and publishing work without AI.
 
 ## Quick start
 
-> The first container release (v0.0.1) is being prepared. The installation commands below require the corresponding published container image. Until then, use the [development guide](docs/development.md) to run from source.
+> The commands below require the corresponding published container image (v0.0.2). To run from source, see the [development guide](docs/development.md).
 
 **Requirements:** Docker with Compose and a modern browser.
 
@@ -87,6 +87,7 @@ For contributors who want to build and modify the project, see [local developmen
 - [Keyboard shortcuts](docs/keyboard-shortcuts.md)
 - [Tables](docs/tables.md)
 - [Local AI and model management](docs/local-ai.md)
+- [AI modes, server providers and spending limits](docs/server-ai.md)
 - [Article ownership and editing access](docs/article-ownership.md)
 - [Production deployment](docs/production.md)
 - [Release process](docs/release.md)
@@ -97,7 +98,7 @@ For contributors who want to build and modify the project, see [local developmen
 
 ## Project status
 
-Markletto is preparing its first public release, **v0.0.1**. The project is an early MVP. See the [changelog](CHANGELOG.md) for release notes.
+Markletto **v0.0.2** is an early MVP. See the [changelog](CHANGELOG.md) for release notes.
 
 The current version intentionally keeps publishing simple: no accounts, article dashboard, collaboration, deletion, unpublishing, version history, or autosave.
 

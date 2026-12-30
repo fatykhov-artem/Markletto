@@ -105,7 +105,9 @@ class JSONBodyLimitMiddleware:
             if body is not None:
                 current, body = body, None
                 return {"type": "http.request", "body": current, "more_body": False}
-            return {"type": "http.disconnect"}
+            # A completed body is not a disconnect. AI waits for the real
+            # transport event while the upstream completion is pending.
+            return await receive()
 
         await self.app(scope, replay, send)
 
@@ -155,6 +157,7 @@ def create_app() -> FastAPI:
         "write": settings.rate_limit_write_per_minute,
         "upload": settings.rate_limit_upload_per_minute,
         "preview": settings.rate_limit_preview_per_minute,
+        "ai": settings.ai_requests_per_minute,
     })
     app.add_middleware(JSONBodyLimitMiddleware, max_bytes=settings.max_json_body_bytes)
     app.add_middleware(RateLimitMiddleware, limiter=app.state.rate_limiter)
@@ -163,10 +166,13 @@ def create_app() -> FastAPI:
     app.include_router(author_router)
     app.include_router(drafts_router)
     app.include_router(media_router)
+    if settings.ai_mode == "server":
+        from app.ai import router as ai_router
+        app.include_router(ai_router)
 
     @app.api_route("/static/editor/local-ai-worker.js", methods=["GET", "HEAD"], include_in_schema=False)
     def ai_worker():
-        if not settings.ai_enabled:
+        if settings.ai_mode != "webllm":
             raise HTTPException(status_code=404)
         return FileResponse(
             APP_DIR / "editor_runtime" / "local-ai-worker.js",
@@ -204,6 +210,8 @@ def create_app() -> FastAPI:
     app.state.templates = Jinja2Templates(directory=APP_DIR / "templates")
     app.state.templates.env.globals.update(
         editor_ai_enabled=settings.ai_enabled,
+        editor_ai_mode=settings.ai_mode,
+        editor_ai_model_name=settings.ai_model_name if settings.ai_mode == "server" else "",
         editor_default_theme=settings.default_theme,
         editor_theme_switcher_enabled=settings.theme_switcher_enabled,
         title_max_length=settings.title_max_length,

@@ -66,7 +66,7 @@ the application requires a verifiable TLS connection:
 3. Create `.env` next to `compose.prod.yaml` with at least:
 
    ```sh
-   MARKLETTO_IMAGE=ghcr.io/fatykhov-artem/markletto:0.0.1
+   MARKLETTO_IMAGE=ghcr.io/fatykhov-artem/markletto:0.0.2
    MARKLETTO_PUBLIC_ORIGIN=https://markletto.example.com
    MARKLETTO_APP_PORT=8001
    MARKLETTO_NETWORK_SUBNET=172.28.0.0/24
