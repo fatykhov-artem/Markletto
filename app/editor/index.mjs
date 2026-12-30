@@ -77,7 +77,7 @@ if (mount) {
                 image_placeholder: uploads.nodeView,
                 image: uploads.imageNodeView,
                 code_block: createCodeBlockNodeView(mount.dataset.cspNonce || ""),
-                table: createTableNodeView(),
+                table: createTableNodeView(uploads.mountInline),
             },
             attributes: {
                 class: "article-body visual-document", role: "textbox", "aria-label": "Article content",

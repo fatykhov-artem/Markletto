@@ -43,8 +43,7 @@ export function menuItem(parent, label, ico, fn, disabled = false, checked = nul
     return el;
 }
 
-export const dialogs = `
-<dialog data-part="md-dialog">
+export const dialogs = `<dialog data-part="md-dialog">
   <h2>Table Markdown</h2>
   <textarea data-part="md-text" aria-label="Table Markdown source" spellcheck="false"></textarea>
   <small>One GFM table. Inline Markdown is supported; extra blocks are not allowed.</small>
@@ -53,17 +52,5 @@ export const dialogs = `
     <button type="button" data-part="copy">Copy</button>
     <button type="button" data-part="md-cancel">Cancel</button>
     <button type="button" data-part="md-apply" class="primary">Apply</button>
-  </div>
-</dialog>
-<dialog data-part="link-dialog">
-  <h2 data-part="link-title">Insert link</h2>
-  <label data-part="link-label-text">Link text</label>
-  <input data-part="link-label" type="text">
-  <label>URL</label>
-  <input data-part="link-url" type="text" spellcheck="false">
-  <small data-part="link-error" role="alert"></small>
-  <div class="actions">
-    <button data-part="link-cancel" type="button">Cancel</button>
-    <button class="primary" data-part="link-apply" type="button">Insert</button>
   </div>
 </dialog>`;

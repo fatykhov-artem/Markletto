@@ -248,11 +248,43 @@ def _empty_line_rule(state):
         index += 1
 
 
+def _empty_blocks_rule(state):
+    """Keep editor lines for empty containers that emit no paragraph tokens."""
+    result = []
+    tokens = state.tokens
+    for index, token in enumerate(tokens):
+        result.append(token)
+        if token.type == "heading_open":
+            next_index = index + 1
+            if (
+                next_index + 1 < len(tokens)
+                and tokens[next_index].type == "inline"
+                and tokens[next_index + 1].type == "heading_close"
+                and not tokens[next_index].content
+                and not tokens[next_index].children
+            ):
+                # Emulate the trailing break ProseMirror keeps in an empty
+                # heading so it does not collapse to zero height.
+                tokens[next_index].children = [Token("hardbreak", "br", 0)]
+            continue
+        if index + 1 >= len(tokens):
+            continue
+        following = tokens[index + 1]
+        if (
+            (token.type == "blockquote_open" and following.type == "blockquote_close")
+            or (token.type == "list_item_open" and following.type == "list_item_close")
+        ):
+            # empty-line has the shared body-line height in editor and article.
+            result.append(Token("empty_line", "div", 0))
+    state.tokens = result
+
+
 for _figure_parser in (_parser, _highlighted_parser):
     _figure_parser.core.ruler.after("block", "block_gaps", _block_gaps)
     _figure_parser.core.ruler.after("inline", "flatten_nested_links", _flatten_nested_links)
     _figure_parser.core.ruler.after("inline", "image_figures", _image_figure_rule)
     _figure_parser.core.ruler.after("inline", "empty_lines", _empty_line_rule)
+    _figure_parser.core.ruler.after("empty_lines", "empty_blocks", _empty_blocks_rule)
     _figure_parser.add_render_rule("image_figure_open", render_image_figure_open)
     _figure_parser.add_render_rule("image_figure_close", render_image_figure_close)
     _figure_parser.add_render_rule("image_caption", render_image_caption)

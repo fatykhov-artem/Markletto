@@ -315,13 +315,16 @@
     </form>
     <template data-image-slot-template>
         <div class="image-block" data-state="empty" contenteditable="false">
-            <button class="dropzone" type="button" data-action="upload" data-pick-image aria-label="Add an image">
+            <div class="dropzone">
                 <svg class="image-icon drop-icon" aria-hidden="true"><use href="#i-image-plus"/></svg>
                 <strong>Add an image</strong>
                 <span class="drop-hint desktop-hint">Drag and drop or click to upload</span>
                 <span class="drop-hint mobile-hint">Tap to choose an image</span>
-                <span class="upload-affordance"><svg class="image-icon" aria-hidden="true"><use href="#i-upload"/></svg>Upload image</span>
-            </button>
+                <div class="drop-actions">
+                    <button class="upload-affordance" type="button" data-action="upload" data-pick-image><svg class="image-icon" aria-hidden="true"><use href="#i-upload"/></svg>Upload image</button>
+                    <button class="outline-button" type="button" data-action="cancel">Cancel</button>
+                </div>
+            </div>
         </div>
     </template>
     <template data-image-upload-template>

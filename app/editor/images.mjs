@@ -216,6 +216,7 @@ function beginImageUpload({win, uploadUrl, file, onPercent}) {
                 error.status = response.status;
                 throw error;
             }
+            if (!imagePath.test(response.location)) throw new Error("invalid-url");
             animator.setTarget(100);
             animator.snap();
             resolve(response.location);
@@ -246,6 +247,9 @@ export function mountImageUploads(shell, getView) {
     const imageTemplate = page.querySelector("[data-image-block-template]");
     const attempts = new Map();
     const listeners = new Map();
+    // Cell slots live only in the UI, never in the article's block schema.
+    const inlineSlots = new Map();
+    const hasSlot = id => inlineSlots.has(id) || !!findSlot(getView().state.doc, id);
     const imageViews = new Set();
     let pickedFor = null;
 
@@ -254,7 +258,7 @@ export function mountImageUploads(shell, getView) {
     }
 
     function openPlaceholder(id) {
-        if (attempts.get(id)?.phase === "uploading" || !findSlot(getView().state.doc, id)) return;
+        if (attempts.get(id)?.phase === "uploading" || !hasSlot(id)) return;
         pickedFor = {kind: "placeholder", id};
         fileInput.value = "";
         // Stay in the same user gesture as the Image menu entry or dropzone click.
@@ -290,7 +294,7 @@ export function mountImageUploads(shell, getView) {
     }
 
     function startPlaceholderUpload(id, file) {
-        if (!file || !findSlot(getView().state.doc, id)) return;
+        if (!file || !hasSlot(id)) return;
         const previous = attempts.get(id);
         if (previous) {
             previous.cancelled = true;
@@ -314,13 +318,15 @@ export function mountImageUploads(shell, getView) {
         attempt.controller = controller;
         controller.promise.then(url => {
             if (attempts.get(id) !== attempt) return;
+            const insertInline = inlineSlots.get(id);
             const view = getView();
-            const tr = completeImage(view.state, id, url);
-            if (!tr) throw new Error("invalid-url");
+            const tr = insertInline ? null : completeImage(view.state, id, url);
+            if (!insertInline && !tr) throw new Error("invalid-url");
             attempt.cancelled = true;
             controller.destroy();
             attempts.delete(id);
-            dispatchBlockChange(view, tr);
+            if (insertInline) insertInline(url);
+            else dispatchBlockChange(view, tr);
         }).catch(error => {
             if (attempts.get(id) !== attempt || attempt.cancelled) return;
             failPlaceholder(id, attempt, error);
@@ -340,9 +346,8 @@ export function mountImageUploads(shell, getView) {
     }
 
     function update() {
-        const {doc} = getView().state;
         for (const [id, attempt] of attempts) {
-            if (!findSlot(doc, id)) {
+            if (!hasSlot(id)) {
                 attempt.cancelled = true;
                 attempt.controller?.abort?.();
                 attempt.controller?.destroy?.();
@@ -362,7 +367,7 @@ export function mountImageUploads(shell, getView) {
         return true;
     }
 
-    function bindDropzone(dropzone) {
+    function bindDropzone(dropzone, id) {
         dropzone.addEventListener("dragover", event => {
             if (!hasDraggedFiles(event.dataTransfer)) return;
             event.preventDefault();
@@ -386,7 +391,7 @@ export function mountImageUploads(shell, getView) {
             event.stopPropagation();
             dropzone.classList.remove("is-dragging");
             const file = event.dataTransfer?.files?.[0];
-            if (file) startPlaceholderUpload(dropzone.dataset.slotId, file);
+            if (file) startPlaceholderUpload(id, file);
         });
     }
 
@@ -418,14 +423,14 @@ export function mountImageUploads(shell, getView) {
         return card;
     }
 
-    function placeholderNodeView(node, view, getPos) {
-        const id = node.attrs.id;
+    function mountPlaceholder(id, select, remove, cancelAttempt = remove) {
         const dom = slotTemplate.content.firstElementChild.cloneNode(true);
-        const dropzone = dom.querySelector('[data-action="upload"]');
-        if (dropzone) {
-            dropzone.dataset.slotId = id;
-            bindDropzone(dropzone);
-        }
+        const dropzone = dom.querySelector(".dropzone");
+        bindDropzone(dropzone, id);
+        dropzone.addEventListener("click", event => {
+            if (event.target.closest('[data-action="cancel"]')) remove();
+            else if (select()) openPlaceholder(id);
+        });
         let currentMode = "empty";
         let updateCard = () => {};
         const subscribers = listeners.get(id) || new Set();
@@ -436,7 +441,7 @@ export function mountImageUploads(shell, getView) {
                     currentMode = "uploading";
                     dom.dataset.state = "uploading";
                     dom.setAttribute("aria-busy", "true");
-                    const built = buildUploadCard(attempt, () => cancelPlaceholder(id));
+                    const built = buildUploadCard(attempt, cancelAttempt);
                     updateCard = built.updateCard;
                     dom.replaceChildren(built.card);
                 } else {
@@ -447,7 +452,7 @@ export function mountImageUploads(shell, getView) {
                     currentMode = "error";
                     dom.dataset.state = "error";
                     dom.removeAttribute("aria-busy");
-                    const card = buildErrorCard(attempt, () => cancelPlaceholder(id), () => retryPlaceholder(id));
+                    const card = buildErrorCard(attempt, cancelAttempt, () => retryPlaceholder(id));
                     dom.replaceChildren(card);
                 }
             } else if (currentMode !== "empty") {
@@ -460,18 +465,50 @@ export function mountImageUploads(shell, getView) {
         subscribers.add(updateStatus);
         listeners.set(id, subscribers);
         updateStatus(attempts.get(id));
+        return {
+            dom,
+            destroy() {
+                subscribers.delete(updateStatus);
+                if (!subscribers.size) listeners.delete(id);
+            },
+        };
+    }
+
+    function mountInline(onInsert, onCancel) {
+        const id = Symbol("inline image");
+        inlineSlots.set(id, onInsert);
+        const slot = mountPlaceholder(id, () => inlineSlots.has(id), onCancel);
+        slot.dom.classList.add("image-cell-upload");
+        return {
+            dom: slot.dom,
+            open: () => openPlaceholder(id),
+            destroy() {
+                if (pickedFor?.id === id) pickedFor = null;
+                inlineSlots.delete(id);
+                slot.destroy();
+                cancelPlaceholder(id);
+                slot.dom.remove();
+            },
+        };
+    }
+
+    function placeholderNodeView(node, view, getPos) {
         function select() {
             const at = getPos();
-            if (typeof at !== "number") return false;
+            if (typeof at !== "number" || view.state.doc.nodeAt(at)?.attrs.id !== node.attrs.id) return false;
             view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)));
             if (!isMobileView(win)) view.focus();
             return true;
         }
-        dropzone?.addEventListener("click", () => { if (select()) openPlaceholder(id); });
+        function remove() {
+            if (select()) deleteImageBlock(view.state, tr => dispatchBlockChange(view, tr));
+        }
+        const slot = mountPlaceholder(node.attrs.id, select, remove, () => cancelPlaceholder(node.attrs.id));
+        const {dom} = slot;
         dom.addEventListener("keydown", event => {
             if (!["Backspace", "Delete"].includes(event.key)) return;
             event.preventDefault();
-            if (select()) deleteImageBlock(view.state, tr => dispatchBlockChange(view, tr));
+            remove();
         });
         dom.addEventListener("keydown", event => {
             if (event.defaultPrevented || event.isComposing) return;
@@ -483,15 +520,11 @@ export function mountImageUploads(shell, getView) {
             else redo(view.state, view.dispatch);
         });
         return {
-            dom,
+            ...slot,
             stopEvent: event => !!event.target?.closest?.(
-                "button, textarea, .upload-card, .error-card",
+                "button, textarea, .dropzone, .upload-card, .error-card",
             ),
             ignoreMutation: () => true,
-            destroy() {
-                subscribers.delete(updateStatus);
-                if (!subscribers.size) listeners.delete(id);
-            },
         };
     }
 
@@ -893,11 +926,10 @@ export function mountImageUploads(shell, getView) {
         fileInput.value = "";
         if (!file || !selection) return;
         if (selection.kind === "placeholder") {
-            if (!findSlot(getView().state.doc, selection.id)) return;
             startPlaceholderUpload(selection.id, file);
         } else if (selection.kind === "image") {
             if (selection.target?.alive?.()) selection.open(file);
         }
     });
-    return {nodeView: placeholderNodeView, imageNodeView, openSelected, update, insertImages};
+    return {nodeView: placeholderNodeView, imageNodeView, openSelected, mountInline, update, insertImages};
 }

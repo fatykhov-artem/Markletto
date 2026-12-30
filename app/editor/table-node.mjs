@@ -55,7 +55,7 @@ export function tableDeletionTransaction(state, pos) {
 }
 
 class TableNodeView {
-    constructor(node, view, getPos) {
+    constructor(node, view, getPos, mountInlineImage) {
         this.node = node;
         this.pmView = view;
         this.getPos = getPos;
@@ -73,6 +73,7 @@ class TableNodeView {
             document: this.kitDocument(node),
             theme: currentTheme(view),
             externalHistory: true,
+            mountInlineImage,
             dockElement: dock,
             onUndo: () => undo(view.state, view.dispatch),
             onRedo: () => redo(view.state, view.dispatch),
@@ -193,6 +194,6 @@ class TableNodeView {
     }
 }
 
-export function createTableNodeView() {
-    return (node, view, getPos) => new TableNodeView(node, view, getPos);
+export function createTableNodeView(mountInlineImage) {
+    return (node, view, getPos) => new TableNodeView(node, view, getPos, mountInlineImage);
 }

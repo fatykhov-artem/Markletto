@@ -48,6 +48,7 @@ html { scrollbar-gutter: stable; }
   --surface: #191919;
   --hover: #292929;
   --selection: #264b77;
+  --link-blue: #438beb;
   --ai-text: #5299ed;
   --danger: #e56a6a;
   --focus: #818cf8;
@@ -79,7 +80,7 @@ html { scrollbar-gutter: stable; }
   --edge: #414141;
   --head: #282828;
   --mkt-fill-0: transparent;
-  --mkt-fill-1: #393939;
+  --mkt-fill-1: #282828;
   --mkt-fill-2: #59333e;
   --mkt-fill-3: #544324;
   --mkt-fill-4: #214836;
@@ -103,6 +104,7 @@ html { scrollbar-gutter: stable; }
   --muted: #77736e;
   --hover: #eee;
   --selection: #c9e2ff;
+  --link-blue: #256fcb;
   --ai-text: #2563b0;
   --danger: #b83232;
   --downloaded-text: #17643a;
@@ -178,7 +180,7 @@ html { scrollbar-gutter: stable; }
   font-size: var(--body-size);
   line-height: var(--body-line);
 }
-.mk-ui :is(.article-body,.markdown-content) a { color: inherit; text-decoration: underline; }
+.mk-ui :is(.article-body,.markdown-content) a { color: var(--link-blue); text-decoration: underline; }
 .mk-ui :is(.article-body,.markdown-content) em { font-weight: 500; }
 .mk-ui :is(.article-body,.markdown-content) blockquote {
   border-left: 3px solid var(--muted);
@@ -291,7 +293,7 @@ html { scrollbar-gutter: stable; }
 }
 .published-article .article-body .table-scroll tr > * + * { border-left: 1px solid var(--edge); }
 .published-article .article-body .table-scroll tbody tr > * { border-top: 1px solid var(--edge); }
-.published-article .article-body .table-scroll th { background: var(--head); font-weight: 650; }
+.published-article .article-body .table-scroll th { font-weight: 650; }
 .published-article .article-body .table-scroll [data-align="left"] { text-align: left; }
 .published-article .article-body .table-scroll [data-align="center"] { text-align: center; }
 .published-article .article-body .table-scroll [data-align="right"] { text-align: right; }
@@ -696,7 +698,6 @@ html { scrollbar-gutter: stable; }
   --link-line-strong: #4b4b4b;
   --link-muted: #a3a3a3;
   --link-dim: #858585;
-  --link-blue: #438beb;
   --link-ring: #3a73c2;
   position: fixed;
   z-index: 32;
@@ -718,7 +719,6 @@ html { scrollbar-gutter: stable; }
   --link-line-strong: #c6c6c6;
   --link-muted: #666;
   --link-dim: #777;
-  --link-blue: #256fcb;
   --link-ring: #327bd6;
 }
 .mk-ui .link-form,
@@ -924,6 +924,7 @@ html { scrollbar-gutter: stable; }
   text-align: center;
 }
 .mk-ui .image-block .dropzone {
+  cursor: pointer;
   border: 1px dashed var(--image-line);
   transition: background .15s, border-color .15s;
 }
@@ -956,7 +957,13 @@ html { scrollbar-gutter: stable; }
   font-size: 13px;
   line-height: 1.4;
 }
-.mk-ui .image-block .upload-affordance { margin-top: 5px; }
+.mk-ui .image-block .drop-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 5px;
+}
 .mk-ui .image-block .upload-affordance svg,
 .mk-ui .image-block .outline-button svg { width: 16px; height: 16px; }
 .mk-ui .image-block .mobile-hint { display: none; }

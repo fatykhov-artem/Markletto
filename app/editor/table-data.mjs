@@ -2,7 +2,17 @@ import {Fragment} from "prosemirror-model";
 import {parseInlineContent, schema, serializeCellInline} from "./markdown.mjs";
 
 export const TABLE_FILL_COLORS = 7;
+export const TABLE_HEADER_FILL = 1;
 export const TABLE_ALIGNMENTS = Object.freeze(["left", "center", "right"]);
+
+export function defaultTableFills(columns, rows = 0) {
+    const width = Math.max(0, Number.isInteger(columns) ? columns : 0);
+    const height = Math.max(0, Number.isInteger(rows) ? rows : 0);
+    return [
+        Array(width).fill(TABLE_HEADER_FILL),
+        ...Array.from({length: height}, () => Array(width).fill(0)),
+    ];
+}
 
 export function normalizeFills(fills, rows, columns) {
     return Array.from({length: Math.max(0, rows)}, (_, row) =>
@@ -80,7 +90,7 @@ export function createTableNode(columns = 2, rows = 1) {
         head: Array(width).fill(""),
         rows: Array.from({length: height}, () => Array(width).fill("")),
         align: Array(width).fill(""),
-        fills: [],
+        fills: defaultTableFills(width, height),
     });
 }
 

@@ -108,6 +108,27 @@ test("empty, blank and nested tilde fences keep their exact code payload", async
     }
 });
 
+test("empty quotes, list items and headings keep their count, nesting and line space", async () => {
+    const {parseMarkdown, serializeMarkdown, markdownIt} = await codec();
+    for (const source of [
+        "> ", "> > ", "> \n\nA\n\n> > \n\nB\n\n> ",
+        "- \n- Next\n\n> - \n\n1. \n2. Next",
+        "# \n\nBefore\n\n> ## \n\n### After\n\n#### ",
+        "\u200b\n\n> \n\n- \n\n```\n```\n\n| A |\n| --- |\n| B |",
+    ]) {
+        const doc = parseMarkdown(source);
+        const saved = serializeMarkdown(doc);
+        assert.ok(parseMarkdown(saved).eq(doc), source);
+        assert.equal(markdownIt.render(saved), markdownIt.render(source), source);
+    }
+    const nested = "> > A\n> >\n> >\n> > B\n\n> > \u200b\n\n> > ";
+    const doc = parseMarkdown(nested);
+    assert.equal(doc.firstChild.firstChild.childCount, 3);
+    assert.equal(doc.child(1).firstChild.firstChild.type.name, "paragraph");
+    assert.equal(doc.child(2).firstChild.firstChild.childCount, 0);
+    assert.ok(parseMarkdown(serializeMarkdown(doc)).eq(doc));
+});
+
 test("empty labels and formatted link labels keep exactly one destination after edits", async () => {
     const {parseMarkdown, serializeMarkdown, markdownIt} = await codec();
     for (const source of ["[](./target.md)", "[]()", "[link *foo **bar** `#`*](/uri)", "[![x](/img)](/a)"]) {

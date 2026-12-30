@@ -287,7 +287,7 @@ test("table block insertion and fill/structure metadata participate in ProseMirr
     assert.equal(tableNode.childCount, 2);
     assert.equal(tableNode.firstChild.childCount, 2);
     assert.equal(tableNode.firstChild.firstChild.type.name, "table_header");
-    assert.deepEqual(tableSettingsFromDoc(state.doc), [{fills: [[0, 0], [0, 0]]}]);
+    assert.deepEqual(tableSettingsFromDoc(state.doc), [{fills: [[1, 1], [0, 0]]}]);
 
     // Fill the header and one cell, then add a row while keeping fill coordinates.
     state = applyHistoryTransaction(state, state.tr.setNodeMarkup(tablePos, undefined, {
@@ -306,7 +306,7 @@ test("table block insertion and fill/structure metadata participate in ProseMirr
     undo(state, tr => { state = applyHistoryTransaction(state, tr); });
     assert.deepEqual(tableSettingsFromDoc(state.doc), [{fills: [[0, 5], [3, 0]]}]);
     undo(state, tr => { state = applyHistoryTransaction(state, tr); });
-    assert.deepEqual(tableSettingsFromDoc(state.doc), [{fills: [[0, 0], [0, 0]]}]);
+    assert.deepEqual(tableSettingsFromDoc(state.doc), [{fills: [[1, 1], [0, 0]]}]);
     redo(state, tr => { state = applyHistoryTransaction(state, tr); });
     assert.deepEqual(tableSettingsFromDoc(state.doc), [{fills: [[0, 5], [3, 0]]}]);
     undo(state, tr => { state = applyHistoryTransaction(state, tr); });

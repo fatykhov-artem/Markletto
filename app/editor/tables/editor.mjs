@@ -4,14 +4,15 @@ import {EditorState, Plugin, TextSelection} from "prosemirror-state";
 import {EditorView} from "prosemirror-view";
 import {button, dialogs, divider, icon, make, menuItem, sw, trigger} from "./controls.mjs";
 import {
-    cellValue, clone, fills, inline as modelInline, md, normalize, normalizeDoc,
+    cellValue, clone, fills, inline as modelInline, normalizeDoc,
     resizeSettings, rowCount, setValue, tableModel,
 } from "./model.mjs";
 import {parseGfm as parseTable, exportGfm as exportTable} from "./model.mjs";
 import {paint} from "./surface.mjs";
-import {parseInlineContent, safeImage, schema, serializeCellInline} from "../markdown.mjs";
-import {activeFormat, applyFormat, closeExternalLink, normalizeLinkUrl, openExternalLink} from "../format.mjs";
-import {cellIsFullyBold, toggleCellBold} from "../table-data.mjs";
+import {parseInlineContent, schema, serializeCellInline} from "../markdown.mjs";
+import {activeFormat, applyFormat, closeExternalLink, openExternalLink} from "../format.mjs";
+import {dispatchBlockChange} from "../blocks.mjs";
+import {cellIsFullyBold, defaultTableFills, TABLE_HEADER_FILL, toggleCellBold} from "../table-data.mjs";
 import {createHistoryPlugin, historyShortcut, historyShortcutPlugin} from "../undo-history.mjs";
 import {isMacPlatform, MARK_ACTIONS, matchShortcut} from "../shortcuts.mjs";
 
@@ -59,18 +60,9 @@ export function createEditor(root, options = {}) {
     const bar = $("#toolbar");
     const article = $("#article");
     const mdDialog = $("#md-dialog");
-    const linkDialog = $("#link-dialog");
-    for (const key of ["link-label", "link-url"]) {
-        const field = $("#" + key);
-        field.id = uid + "-" + key;
-        const label = key === "link-label" ? $("#link-label-text") : field.previousElementSibling;
-        label.htmlFor = field.id;
-    }
-    for (const dialog of [mdDialog, linkDialog]) {
-        const h = dialog.querySelector("h2");
-        h.id = uid + "-" + dialog.dataset.part + "-title";
-        dialog.setAttribute("aria-labelledby", h.id);
-    }
+    const mdTitle = mdDialog.querySelector("h2");
+    mdTitle.id = uid + "-md-dialog-title";
+    mdDialog.setAttribute("aria-labelledby", mdTitle.id);
     const page = root.ownerDocument;
     const win = page.defaultView;
     const isMac = isMacPlatform(win);
@@ -96,11 +88,12 @@ export function createEditor(root, options = {}) {
         edit.linkTarget = null;
     }
 
-    function discardEditing() {
+    function discardEditing({keepUpload = false} = {}) {
         if (!editing) return;
         const edit = editing;
         const view = edit.view;
         editing = null;
+        if (!keepUpload) edit.upload?.slot.destroy();
         closeEditingLink(edit);
         try { view.destroy(); } catch { /* Already destroyed. */ }
     }
@@ -252,6 +245,9 @@ export function createEditor(root, options = {}) {
             dispatchTransaction(tr) {
                 const next = view.state.apply(tr);
                 view.updateState(next);
+                if (tr.docChanged && shared?.upload) {
+                    shared.upload.selection = shared.upload.selection.map(tr.mapping);
+                }
                 if (tr.docChanged && shared?.linkTarget) {
                     const from = tr.mapping.map(shared.linkTarget.range.from, 1);
                     const to = tr.mapping.map(shared.linkTarget.range.to, -1);
@@ -261,8 +257,9 @@ export function createEditor(root, options = {}) {
                 pin();
             },
         });
-        shared = {id, r: row, c: column, el, mount, view,
+        shared = {id, r: row, c: column, el, mount, view, upload: options.upload,
             original: options.original ?? initial};
+        if (shared.upload) mount.append(shared.upload.slot.dom);
         editing = shared;
         if (options.focus !== false) {
             view.focus({preventScroll: true});
@@ -404,12 +401,13 @@ export function createEditor(root, options = {}) {
             [block.dataset.id, block.querySelector(".table-scroll")?.scrollLeft || 0]));
         const editSnapshot = editing && !read ? {
             id: editing.id,
+            upload: editing.upload,
             content: serializeCellEditor(editing),
             selection: {from: editing.view.state.selection.from, to: editing.view.state.selection.to},
             storedMarks: editing.view.state.storedMarks ? [...editing.view.state.storedMarks] : null,
         } : null;
         closeMenu();
-        discardEditing();
+        discardEditing({keepUpload: !!editSnapshot?.upload});
         root.classList.toggle("read", read);
         root.classList.toggle("mobile-ui", mobile());
         paint(article, d, {
@@ -421,7 +419,7 @@ export function createEditor(root, options = {}) {
                 table.head = ["", ""];
                 table.rows = [["", ""]];
                 table.align = ["", ""];
-                resizeSettings(d, table);
+                resizeSettings(d, table, defaultTableFills(table.head.length, table.rows.length));
                 single(id, 0, 0);
                 render();
             },
@@ -447,12 +445,14 @@ export function createEditor(root, options = {}) {
                         value: editSnapshot.content,
                         selection: editSnapshot.selection,
                         storedMarks: editSnapshot.storedMarks,
+                        upload: editSnapshot.upload,
                         focus: false,
                     });
                     restored = true;
                 }
             }
         }
+        if (!restored) editSnapshot?.upload?.slot.destroy();
         syncSelection();
         updateMode();
         if (restored && editing) {
@@ -554,7 +554,7 @@ export function createEditor(root, options = {}) {
             ? table.align[active.c] : "left";
         const alignIcon = {left: "text-align-start", center: "text-align-center", right: "text-align-end"}[currentAlign];
         const extra = trigger("align", "Align", "Column alignment", icon(alignIcon, "trigger-icon")) +
-            button("delete-table", "", "trash-2", "Delete table", "format-button");
+            (editing ? "" : button("delete-table", "", "trash-2", "Delete table", "format-button"));
         bar.innerHTML = rangeMode && mobile()
             ? range + divider + fillButton + divider + bold + structural + extra
             : mobile() && !editing
@@ -576,14 +576,14 @@ export function createEditor(root, options = {}) {
             };
         }
         for (const id of ["rows", "cols", "align", "fill"]) $("#" + id).onclick = () => popup(id);
-        $("#delete-table").onclick = () => deleteActiveTable();
+        if (!editing) $("#delete-table").onclick = deleteActiveTable;
         if (editing) {
             for (const [id, kind] of [["em", "em"], ["strike", "strike"],
                 ["underline", "underline"], ["code", "code"]]) {
                 $("#" + id).onclick = () => applyCellMark(kind);
             }
             $("#link").onclick = () => openCellLink();
-            $("#image").onclick = () => openImageDialog();
+            $("#image").onclick = openCellImage;
             refreshEditingToolbar();
         }
     }
@@ -780,7 +780,7 @@ export function createEditor(root, options = {}) {
             const rows = [table.head, ...table.rows];
             if (action === "insert") {
                 rows.forEach(row => row.splice(index, 0, ""));
-                tableFills.forEach(row => row.splice(index, 0, 0));
+                tableFills.forEach((row, rowIndex) => row.splice(index, 0, rowIndex === 0 ? TABLE_HEADER_FILL : 0));
                 table.align.splice(index, 0, "");
             } else {
                 rows.forEach(row => row.splice(index, count));
@@ -995,20 +995,33 @@ export function createEditor(root, options = {}) {
         return opened;
     }
 
-    let imageDialogSelection = null;
-
-    function openImageDialog() {
-        if (!editing) return;
-        const state = editing.view.state;
-        const selection = state.selection;
-        imageDialogSelection = {from: selection.from, to: selection.to};
-        $("#link-title").textContent = "Insert image";
-        $("#link-label-text").textContent = "Alt text";
-        $("#link-label").value = selection.empty ? "" : state.doc.textBetween(selection.from, selection.to, " ");
-        $("#link-url").value = "https://";
-        $("#link-error").textContent = "";
-        openDialog(linkDialog);
-        $("#link-url").focus();
+    function openCellImage() {
+        if (!editing || !options.mountInlineImage) return;
+        if (editing.upload) return editing.upload.slot.open();
+        // A table repaint can replace the view while the same cell is still being edited.
+        const upload = {selection: editing.view.state.selection.getBookmark()};
+        function finish(src) {
+            if (editing?.upload !== upload) return;
+            const {view} = editing;
+            editing.upload = null;
+            upload.slot.destroy();
+            const selection = upload.selection.resolve(view.state.doc);
+            if (src) {
+                const image = schema.nodes.image.create({src, alt: ""});
+                const tr = view.state.tr.replaceWith(selection.from, selection.to, image);
+                tr.setSelection(TextSelection.create(tr.doc, selection.from + image.nodeSize));
+                dispatchBlockChange(view, tr);
+            } else {
+                view.dispatch(view.state.tr.setSelection(selection));
+            }
+            view.focus();
+            pin();
+        }
+        upload.slot = options.mountInlineImage(finish, () => finish(null));
+        editing.upload = upload;
+        editing.mount.append(upload.slot.dom);
+        pin();
+        upload.slot.open();
     }
 
     function startEdit(selectText = false) {
@@ -1029,12 +1042,10 @@ export function createEditor(root, options = {}) {
     function finishEdit(apply) {
         if (!editing) return;
         const edit = editing;
-        const {id, r, c, el, view, original} = edit;
+        const {id, r, c, el, original} = edit;
         const table = getTable(id);
         const value = apply ? serializeCellEditor(edit) : original;
-        editing = null;
-        closeEditingLink(edit);
-        try { view.destroy(); } catch { /* Already destroyed. */ }
+        discardEditing();
         if (apply && value !== original) {
             save();
             setValue(table, r, c, value);
@@ -1048,41 +1059,6 @@ export function createEditor(root, options = {}) {
 
     function commit() { finishEdit(true); }
     function cancelEdit() { finishEdit(false); }
-
-    $("#link-cancel").onclick = () => linkDialog.close();
-    $("#link-apply").onclick = () => {
-        if (!editing) return;
-        const url = $("#link-url").value.trim();
-        let label = $("#link-label").value.trim();
-        const knownImage = Object.hasOwn(images, url);
-        if (!url || !(knownImage || !!safeImage(url)) || !md.validateLink(url)) {
-            $("#link-error").textContent = "Enter a valid image URL.";
-            return;
-        }
-        label = (label || "Image").replace(/[\\[\]]/g, "\\$&");
-        const markdown = "![" + label + "](<" + url.replace(/[<>]/g, encodeURIComponent) + ">)";
-        const nodes = parseInlineContent(markdown);
-        if (!nodes.size) {
-            $("#link-error").textContent = "Enter a valid image URL.";
-            return;
-        }
-        const state = editing.view.state;
-        const maxPos = Math.max(1, state.doc.content.size - 1);
-        const fallback = imageDialogSelection || {from: state.selection.from, to: state.selection.to};
-        const from = clamp(Math.min(fallback.from, fallback.to), 1, maxPos);
-        const to = clamp(Math.max(fallback.from, fallback.to), from, maxPos);
-        const tr = state.tr.replaceWith(from, to, nodes);
-        try {
-            const end = Math.min(from + nodes.size, tr.doc.content.size - 1);
-            tr.setSelection(TextSelection.create(tr.doc, end, end));
-        } catch { /* Keep the insertion if selection cannot be placed. */ }
-        editing.view.dispatch(tr);
-        linkDialog.close();
-        editing.view.focus({preventScroll: true});
-    };
-    linkDialog.addEventListener("close", () => {
-        if (editing?.view) editing.view.focus({preventScroll: true});
-    });
 
     function openDialog(dialog) {
         closeMenu();
@@ -1174,6 +1150,7 @@ export function createEditor(root, options = {}) {
         const within = root.contains(event.target);
         const el = within ? target?.closest?.("td[data-r],th[data-r]") : null;
         if (el) {
+            if (target.closest(".image-cell-upload")) return;
             if (target.closest(".cell-input")) return;
             if (editing && editing.el === el) {
                 // A click in the cell padding keeps editing active and moves the
@@ -1283,7 +1260,7 @@ export function createEditor(root, options = {}) {
     // After menu actions focus can move off the table root; Escape still cancels
     // the current cell selection while no dialog is open.
     listen(document, "keydown", event => {
-        if (event.defaultPrevented || read || mdDialog.open || linkDialog.open) return;
+        if (event.defaultPrevented || read || mdDialog.open) return;
         if (event.key !== "Escape") return;
         if (menu) return;
         if (!active || editing) return;
@@ -1297,7 +1274,7 @@ export function createEditor(root, options = {}) {
         history(event.inputType === "historyUndo");
     });
     listen(root, "keydown", event => {
-        if (mdDialog.open || linkDialog.open || read) return;
+        if (mdDialog.open || read) return;
         if (event.key === "Escape") {
             if (menu) {
                 event.preventDefault();
@@ -1535,6 +1512,7 @@ export function createEditor(root, options = {}) {
         applyFill,
         destroy() {
             clearTimeout(statusTimer);
+            discardEditing();
             abort.abort();
             root.replaceChildren();
             root.classList.remove("mk-table-ui", "markletto-editor", "read", "mobile-ui");
