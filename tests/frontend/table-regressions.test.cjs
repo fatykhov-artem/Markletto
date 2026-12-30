@@ -200,8 +200,10 @@ test("cell editing uses the rich inline model, shortcuts and link adapter", () =
     // Shared link popover pointer interactions stay inside cell editing and close in its lifecycle.
     assert.match(editor, /if \(target\?\.closest\?\.\("#editor-link, \.link-popover"\)\) return;/);
     assert.match(editor, /function closeEditingLink\(edit\) \{[\s\S]*?closeExternalLink\(linkPopoverEl\(\), adapter\);/);
-    assert.match(editor, /function discardEditing\(\) \{[\s\S]*?closeEditingLink\(edit\);/);
-    assert.match(editor, /function finishEdit\(apply\) \{[\s\S]*?closeEditingLink\(edit\);/);
+    const discard = editor.match(/function discardEditing\([^)]*\) \{[\s\S]*?\n    \}/)?.[0];
+    const finish = editor.match(/function finishEdit\(apply\) \{[\s\S]*?\n    \}/)?.[0];
+    assert.ok(discard?.includes("closeEditingLink(edit);"));
+    assert.ok(finish?.includes("discardEditing();"));
     assert.match(editor, /if \(tr\.docChanged && shared\?\.linkTarget\) \{[\s\S]*?shared\.linkTarget\.range = \{from: Math\.min\(from, to\), to: Math\.max\(from, to\)\};/);
     assert.match(editor, /if \(stableRect\) return stableRect;/);
     assert.match(editor, /if \(edit\.linkTarget === target\)|edit\.linkAdapter === adapter/);
@@ -315,4 +317,3 @@ test("table insertion always provides an editable paragraph below without duplic
     assert.ok(lastTable >= 0);
     assert.equal(appended.doc.child(lastTable + 1).type.name, "paragraph");
 });
-

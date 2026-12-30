@@ -246,7 +246,7 @@ export function createEditor(root, options = {}) {
                 const next = view.state.apply(tr);
                 view.updateState(next);
                 if (tr.docChanged && shared?.upload) {
-                    shared.upload.selection = shared.upload.selection.map(tr.mapping);
+                    shared.upload.selection = mapImageSelection(shared.upload.selection, tr);
                 }
                 if (tr.docChanged && shared?.linkTarget) {
                     const from = tr.mapping.map(shared.linkTarget.range.from, 1);
@@ -995,11 +995,29 @@ export function createEditor(root, options = {}) {
         return opened;
     }
 
+    function mapImageSelection(bookmark, tr) {
+        const selection = bookmark.resolve(tr.before);
+        if (selection.empty) return bookmark.map(tr.mapping);
+        // Keep typing at either edge out of the replacement. If the selected
+        // content itself changed, insert next to it instead of overwriting edits.
+        const from = tr.mapping.map(selection.from, 1);
+        const to = tr.mapping.map(selection.to, -1);
+        if (to <= from || !tr.before.slice(selection.from, selection.to).eq(tr.doc.slice(from, to))) {
+            return TextSelection.create(tr.doc, Math.max(from, to)).getBookmark();
+        }
+        if (selection.anchor > selection.head) return TextSelection.create(tr.doc, to, from).getBookmark();
+        return TextSelection.create(tr.doc, from, to).getBookmark();
+    }
+
     function openCellImage() {
         if (!editing || !options.mountInlineImage) return;
-        if (editing.upload) return editing.upload.slot.open();
+        const selection = editing.view.state.selection.getBookmark();
+        if (editing.upload) {
+            if (editing.upload.slot.open()) editing.upload.selection = selection;
+            return;
+        }
         // A table repaint can replace the view while the same cell is still being edited.
-        const upload = {selection: editing.view.state.selection.getBookmark()};
+        const upload = {selection};
         function finish(src) {
             if (editing?.upload !== upload) return;
             const {view} = editing;
@@ -1009,12 +1027,12 @@ export function createEditor(root, options = {}) {
             if (src) {
                 const image = schema.nodes.image.create({src, alt: ""});
                 const tr = view.state.tr.replaceWith(selection.from, selection.to, image);
-                tr.setSelection(TextSelection.create(tr.doc, selection.from + image.nodeSize));
+                if (!editing.linkOpen) tr.setSelection(TextSelection.create(tr.doc, selection.from + image.nodeSize));
                 dispatchBlockChange(view, tr);
             } else {
                 view.dispatch(view.state.tr.setSelection(selection));
             }
-            view.focus();
+            if (!editing.linkOpen) view.focus();
             pin();
         }
         upload.slot = options.mountInlineImage(finish, () => finish(null));

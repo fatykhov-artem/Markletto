@@ -258,11 +258,12 @@ export function mountImageUploads(shell, getView) {
     }
 
     function openPlaceholder(id) {
-        if (attempts.get(id)?.phase === "uploading" || !hasSlot(id)) return;
+        if (attempts.get(id)?.phase === "uploading" || !hasSlot(id)) return false;
         pickedFor = {kind: "placeholder", id};
         fileInput.value = "";
         // Stay in the same user gesture as the Image menu entry or dropzone click.
         fileInput.click();
+        return true;
     }
 
     function openSelected() {

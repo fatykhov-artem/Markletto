@@ -20,6 +20,58 @@ def pick(page, button):
     return picker.value
 
 
+def check_pending_edit(page, doc, src, scenario):
+    cell = doc.locator("td").last
+    cell.dblclick()
+    editor = cell.locator(".cell-input")
+    insert = doc.locator('.table-toolbar [data-part="image"]')
+    page.keyboard.insert_text("AXYB")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("Shift+ArrowLeft")
+    assert page.evaluate("getSelection().toString()") == "X"
+    if scenario == "reopen":
+        pick(page, insert)
+        page.locator("[data-image-file]").dispatch_event("cancel")
+        page.keyboard.press("End")
+        page.keyboard.press("ArrowLeft")
+        page.keyboard.press("Shift+ArrowLeft")
+        assert page.evaluate("getSelection().toString()") == "Y"
+    pending = []
+    page.route("**/media/images", lambda route: pending.append(route), times=1)
+    with page.expect_request("**/media/images"):
+        pick(page, insert).set_files(PNG)
+    expect(cell.get_by_role("progressbar")).to_be_visible()
+    if scenario == "boundary":
+        page.keyboard.press("ArrowRight")
+        page.keyboard.insert_text("!")
+        expect(editor).to_have_text("AX!YB")
+    elif scenario == "replace":
+        page.keyboard.insert_text("new")
+        expect(editor).to_have_text("AnewYB")
+    elif scenario == "link":
+        page.keyboard.press("End")
+        page.keyboard.press("Shift+ArrowLeft")
+        doc.locator('.table-toolbar [data-part="link"]').click()
+        field = page.locator("#editor-link [data-link-input]")
+        field.fill("https://example.org/")
+    pending[0].fulfill(status=201, headers={"Location": src})
+    expect(editor.locator("img")).to_be_visible()
+    if scenario == "link":
+        expect(field).to_be_focused()
+        page.keyboard.insert_text("test")
+        page.keyboard.press("Enter")
+        expect(editor.locator('a[href="https://example.org/test"]')).to_have_text("B")
+        if page.locator("#editor-link").is_visible():
+            page.keyboard.press("Escape")
+        expect(editor).to_be_focused()
+    else:
+        expected = {"reopen": "AXB", "boundary": "A!YB", "replace": "AnewYB"}
+        expect(editor).to_have_text(expected[scenario])
+    page.keyboard.press("Escape")
+    expect(cell).to_have_text("")
+
+
 def run(page, origin, mobile):
     page.goto(origin, wait_until="networkidle")
     page.set_default_timeout(5000)
@@ -98,6 +150,10 @@ def run(page, origin, mobile):
     expect(cell.locator("img")).to_be_visible()
     if mobile:
         return
+
+    src = cell.locator("img").get_attribute("src")
+    for scenario in ("boundary", "replace", "reopen", "link"):
+        check_pending_edit(page, doc, src, scenario)
 
     remove.click()
     expect(doc.locator("table")).to_have_count(0)
